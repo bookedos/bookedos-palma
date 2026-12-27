@@ -1,0 +1,68 @@
+--- a/epdbridge.c
++++ b/epdbridge.c
+@@ -176,13 +176,16 @@
+    On the Palma that one value passes the filter below only on waveform 4 while the finder is live; every other flag stays
+    0 (0x10000 whitens the panel, 0x200000 blanks it). */
+ static int cfg_live_dither = 0, live_mode_now = 0; static long live_dither_sends = 0;
++/* palma_y1 (2026-12-26, off by default): the same one value, 0x2000 on waveform 4, let through for every app's moving
++   frames (scrolling, Speed), not only the finder's. Off until it has been seen working on this panel's glass. */
++static int cfg_palma_y1 = 0;
+ static int ebc_send(int fd, struct ebc_update *u) {   /* every 0x700c of the daemon; the Palma rules in the profile block */
+     if (IS_PALMA) {
+         unsigned w0 = u->waveform_mode, f0 = u->flags;
+         if (u->waveform_mode != 1 && u->waveform_mode != 2 && u->waveform_mode != 4) u->waveform_mode = 2;
+-        int keep_dither = cfg_live_dither && live_mode_now && u->waveform_mode == 4 && f0 == 0x2000;
++        int keep_dither = ((cfg_live_dither && live_mode_now) || cfg_palma_y1) && u->waveform_mode == 4 && f0 == 0x2000;
+         u->flags = keep_dither ? 0x2000 : 0; u->dither = 0; u->quant_bit = 0; memset(&u->alt_buffer_data, 0, sizeof u->alt_buffer_data);
+-        if (keep_dither) { f0 = 0; if (live_dither_sends++ < 3) fprintf(stderr, "epdbridge: palma: finder paint with flags 0x2000 (live_dither) %u,%u %ux%u\n", u->left, u->top, u->width, u->height); }
++        if (keep_dither) { f0 = 0; if (live_dither_sends++ < 3) fprintf(stderr, "epdbridge: palma: paint with waveform 4 and flags 0x2000 %u,%u %ux%u\n", u->left, u->top, u->width, u->height); }
+         if (u->update_mode > 1) u->update_mode = 1;
+         if (u->left >= (unsigned)SCREEN_W || u->top >= (unsigned)SCREEN_H || !u->width || !u->height) return 0;
+         if (u->left + u->width > (unsigned)SCREEN_W) u->width = SCREEN_W - u->left;
+@@ -4525,7 +4528,7 @@
+     int before = stock_marks;
+     stock_marks = stock_release(&stock_taps, stock_marks, cfg_stock_gc_taps, stock_cur);
+     if (stock_cur == STOCK_REGAL && stock_regal16 && ebc >= 0) {   /* every Regal release, as 4.3.1; the full clean that may be due next still wins the record */
+-        int one = 1; if (ioctl(ebc, 0x700a, &one) == 0) stock_regal_ioctls++;
++        int one = 1; if (!IS_PALMA && ioctl(ebc, 0x700a, &one) == 0) stock_regal_ioctls++;   /* the Palma: never measured, not sent */
+     }
+     if (verbose && stock_marks != before) fprintf(stderr, "epdbridge: stock: %s, taps %d, next settle %s\n", why, stock_taps,
+         stock_marks & STOCK_NEXT_GC16 ? "GC16 full" : stock_marks & STOCK_NEXT_REGAL ? "Regal-plus" : "plain");
+@@ -4547,7 +4550,8 @@
+             char vb[1024]; snprintf(vb, sizeof vb, "%s", v);   /* as long as the line: nothing cut before the trim (E-Ink Settings trims the whole value) */ for (size_t L = strlen(vb); L && (vb[L - 1] == ' ' || vb[L - 1] == '\r' || vb[L - 1] == '\t'); ) vb[--L] = 0;
+             char *vs = vb; while (*vs == ' ' || *vs == '\t') vs++;
+             char *end = NULL; long num = strtol(vs, &end, 10); int isnum = *vs && end && !*end;
+-            if (!strcmp(k, "refresh_profile")) { cfg_refresh_experimental = !strcmp(vs, "experimental"); if (strstr(path, "epd.override")) stock_forced = 1; }   /* anything else, stock */
++            if (IS_PALMA && !strcmp(k, "refresh_profile")) { }   /* the Palma: always our own refreshes, see the reset above */
++            else if (!strcmp(k, "refresh_profile")) { cfg_refresh_experimental = !strcmp(vs, "experimental"); if (strstr(path, "epd.override")) stock_forced = 1; }   /* anything else, stock */
+             else if (!strcmp(k, "stock_regal16")) { if (isnum) stock_regal16 = num != 0; }
+             else if (!strcmp(k, "stock_system")) { int m = stock_from_name(vs); if (m != STOCK_UNSET) cfg_stock_system = m; }   /* every mode since 2026-12-15 (stock: HD, Speed) */
+             else if (!strcmp(k, "stock_other")) { int m = stock_from_name(vs); if (m != STOCK_UNSET) cfg_stock_other = m; }
+@@ -4840,6 +4844,7 @@
+         else if (!strcmp(k, "pen_gate_ms")) { pen_gate_ms = atoi(v); if (pen_gate_ms < 80) pen_gate_ms = 80; if (pen_gate_ms > 600) pen_gate_ms = 600; }
+         else if (!strcmp(k, "wave_pen")) cfg_wave_pen = wave_ok(atoi(v), cfg_wave_pen);
+         else if (!strcmp(k, "live_dither")) cfg_live_dither = atoi(v) == 1;
++        else if (!strcmp(k, "palma_y1")) cfg_palma_y1 = atoi(v) == 1;
+         else if (!strcmp(k, "live_gate_ms")) { live_gate_ms = atoi(v); if (live_gate_ms < 40) live_gate_ms = 40; if (live_gate_ms > 500) live_gate_ms = 500; }   /* floor: A2 itself takes about 103 ms a pass */
+         else if (!strcmp(k, "web_gate_ms")) { web_gate_ms = atoi(v); if (web_gate_ms < 60) web_gate_ms = 60; if (web_gate_ms > 500) web_gate_ms = 500; }   /* floor: below the panel's own update time the driver stacks updates and locks */
+         else if (!strcmp(k, "live")) cfg_live = atoi(v);
+@@ -4967,7 +4972,7 @@
+        screen, and resetting on that wiped every stroke's samples immediately after the stroke. */
+     if (ovr_changed) { lat_n = 0; lat_i = 0; loop_n = 0; loop_i = 0; dbg_syn = 0; dbg_sent = 0; pen_fast_wake = 0; first_n = 0; first_i = 0; hover_warm = 0; syn_dropped = 0; fb_stale = 0; fb_remaps = 0; fb_hits = 0; plot_held = 0; memset(sec_max, 0, sizeof sec_max); }
+     conf_mtime = st.st_mtime; conf_mtime_ns = (long)st.st_mtim.tv_nsec; conf_size = st.st_size; ovr_mtime = ovr_now; ovr_mtime_ns = ovr_ns; ovr_size = ovr_sz; conf_changed_at = now();
+-    cfg_live_dither = 0; live_gate_ms = 125;   /* the finder's keys back to their defaults when a reload drops them */
++    cfg_live_dither = 0; cfg_palma_y1 = 0; live_gate_ms = 125;   /* the finder's keys back to their defaults when a reload drops them */
+     n_app_modes = 0; n_draw_apps = 0; n_btn_rules = 0; cfg_btn_hold_ms = 600; cfg_btn_repeat_delay_ms = 500; cfg_btn_repeat_ms = 250; cfg_btn_reverse = 0; cfg_btn_follow_rotation = 1; cfg_btn_guard_ms = 0; cfg_btn_double = 0; cfg_btn_double_ms = 250; cfg_clean_after_ime = 1; cfg_page_hold_ms = 300; n_drag_settle = 0; cfg_volume_panel = 1; n_page_key = 0;
+     int prev_adb_root = cfg_adb_root; cfg_adb_root = 1;   /* default on: a removed key means root again */
+     switch_quiet_ms = 1000;   /* a removed key means the default */
+@@ -4994,6 +4999,10 @@
+     snprintf(cfg_java_renderers, sizeof cfg_java_renderers, "auto");
+     n_enh_rules = 0; enh_default = ENH_OFF; enh_invert_default = 0; enh_gray_pct = 12; enh_dark_default = 0;
+     stock_forced = 0; stock_regal16 = 0; cfg_refresh_experimental = 0; cfg_stock_system = STOCK_HD; cfg_stock_other = STOCK_SPEED; cfg_stock_gc_taps = 20; cfg_stock_drag_speed = 1; n_stock_rules = 0;   /* removed keys: stock and its defaults */
++    /* The Palma (2026-12-26): the stock profile is the 4.3.1 kernel's own (waveform 255, Regal, the 0x700a request). This
++       panel takes 1, 2 and 4 with no flags, so its HD and Regal would both be GC16 and its Speed a bare two-tone. Our own
++       refreshes stay in force and are published as fixed, so Settings and the Quick Panel show those and no switch. */
++    if (IS_PALMA) { cfg_refresh_experimental = 1; stock_forced = 1; }
+     conf_manual = 0; if (path) parse_conf(path);
+     clean_manual = conf_manual;   /* the app's file alone: see clean_manual */
+     if (have_ovr) parse_conf(OVR_FILE);

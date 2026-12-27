@@ -1,0 +1,77 @@
+{
+  "_comment": "Measured on the Palma (2026-11-21) with the welcome overlay's layout on setup's blank template (no header): setup's content area (the animation's box, from under the status bar to the navigation area) and the real views, screen pixels. screenshot: that page in Light theme (test system 13), for the title's glyphs; the title and controls sit at the same place on the blank template.",
+  "box": [
+    0,
+    56,
+    824,
+    1528
+  ],
+  "roll_center_y": 484,
+  "tagline": [
+    48,
+    584,
+    776,
+    655
+  ],
+  "views": [
+    {
+      "name": "welcome_title",
+      "bounds": [
+        48,
+        1176,
+        776,
+        1344
+      ],
+      "halo": 3
+    },
+    {
+      "name": "launch_accessibility",
+      "bounds": [
+        48,
+        1376,
+        240,
+        1568
+      ],
+      "halo": 22,
+      "shape": "pill"
+    },
+    {
+      "name": "start",
+      "bounds": [
+        272,
+        1376,
+        776,
+        1568
+      ],
+      "halo": 22,
+      "shape": "pill"
+    },
+    {
+      "name": "device_info",
+      "bounds": [
+        688,
+        72,
+        784,
+        168
+      ],
+      "halo": 22,
+      "shape": "disc",
+      "disc": [
+        735.5,
+        119.5,
+        17
+      ]
+    }
+  ],
+  "screenshot": "measure-light.png",
+  "roll": {
+    "w": 824,
+    "h": 176,
+    "ink": 650,
+    "depth": 29,
+    "f": 1445,
+    "hs": 0.8
+  },
+  "density": 2.0,
+  "_roll": "the approved roll (1264 px wide on the Go 7) scaled to the Palma's width; both panels are 300 ppi"
+}

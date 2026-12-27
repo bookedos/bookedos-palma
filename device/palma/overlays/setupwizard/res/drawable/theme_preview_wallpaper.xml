@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The setup Theme page's preview backdrop (LineageOS draws a teal gradient: colour on the glass, the Palma walk
+     2026-11-20) as the theme's own paper with an ink outline: white with black in Light, black with white in Dark. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="?android:attr/colorBackground" />
+    <stroke android:width="2dp" android:color="?android:attr/textColorPrimary" />
+    <corners android:radius="16dp" />
+</shape>

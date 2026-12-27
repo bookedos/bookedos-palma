@@ -1,0 +1,65 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -15,8 +15,8 @@
+         // Built for BookedOS on the Go 7 and baked into its system image. Nothing older ever runs it.
+         minSdk = 34
+         targetSdk = 36
+-        versionCode = 2
+-        versionName = "0.1.1"
++        versionCode = 3
++        versionName = "0.1.2"
+     }
+ 
+     buildTypes {
+--- a/app/src/main/java/com/bookedos/feeds/Settings.kt
++++ b/app/src/main/java/com/bookedos/feeds/Settings.kt
+@@ -28,9 +28,12 @@
+     fun editionOn(ctx: Context) = p(ctx).getBoolean("edition", true)
+     fun editionTime(ctx: Context) = p(ctx).getInt("edition_time", 390)
+ 
++    /** A phone-shaped screen (the Palma, 412 dp wide): smaller type and margins, so a line still holds enough words. */
++    fun narrow(ctx: android.content.Context) = ctx.resources.configuration.screenWidthDp < 480
++
+     fun typography(ctx: Context): Typography = p(ctx).let { s ->
+-        Typography(fontSize = s.getFloat("font_size", 10.5f), font = s.getString("font", "Literata")!!, lineHeight = s.getFloat("line_height", 1.4f),
+-            paragraphSpacing = 0.6f, marginH = s.getFloat("margin_h", 24f), marginV = s.getFloat("margin_v", 20f),
++        Typography(fontSize = s.getFloat("font_size", if (narrow(ctx)) 9.5f else 10.5f), font = s.getString("font", "Literata")!!, lineHeight = s.getFloat("line_height", 1.4f),
++            paragraphSpacing = 0.6f, marginH = s.getFloat("margin_h", if (narrow(ctx)) 12f else 24f), marginV = s.getFloat("margin_v", if (narrow(ctx)) 12f else 20f),
+             align = if (s.getBoolean("justify", true)) "justify" else "left", hyphenate = s.getBoolean("hyphenate", true), publisherStyles = false)
+     }
+ 
+--- a/app/src/main/java/com/bookedos/feeds/ui/ArticleScreen.kt
++++ b/app/src/main/java/com/bookedos/feeds/ui/ArticleScreen.kt
+@@ -175,7 +175,7 @@
+ 
+     private fun actions() {
+         val a = article ?: return
+-        header.setTitle(a.feedTitle)
++        header.setTitle(if (com.bookedos.feeds.Settings.narrow(host)) "" else a.feedTitle)   // narrow: no room beside the buttons, and the page starts with it
+         header.clearActions()
+         header.addText(if (a.starred) "Starred" else "Star", chosen = a.starred) { star() }
+         header.addText("Text") { modeSheet() }
+--- a/app/src/main/java/com/bookedos/feeds/ui/HomeScreen.kt
++++ b/app/src/main/java/com/bookedos/feeds/ui/HomeScreen.kt
+@@ -56,7 +56,8 @@
+         }
+         is Entry.Item -> Rows.row(host, e.label, e.sub, right = Ui.digits(host, if (e.count > 0) e.count.toString() else "", Ui.BODY_SP, 700).apply {
+             gravity = Gravity.CENTER_VERTICAL or Gravity.END
+-            layoutParams = LinearLayout.LayoutParams(Ui.dp(host, 72f), LinearLayout.LayoutParams.MATCH_PARENT)
++            // no count, no column kept for it: on a narrow screen the line under the name needs the room
++            layoutParams = LinearLayout.LayoutParams(if (e.count > 0) Ui.dp(host, 72f) else 0, LinearLayout.LayoutParams.MATCH_PARENT)
+         }) { e.open() }.apply { contentDescription = if (e.count > 0) "${e.label}, ${e.count} unread" else e.label }
+     }
+ 
+--- a/app/src/test/java/com/bookedos/feeds/ScreensTest.kt
++++ b/app/src/test/java/com/bookedos/feeds/ScreensTest.kt
+@@ -75,6 +75,9 @@
+     @Test fun light() = all("light")
+     @Config(qualifiers = "w595dp-h738dp-port-night-340dpi") @Test fun dark() = all("dark")
+     @Config(fontScale = 1.3f) @Test fun largeType() = all("large")
++    @Config(qualifiers = "w412dp-h772dp-port-320dpi") @Test fun palmaLight() = all("palma-light")
++    @Config(qualifiers = "w412dp-h772dp-port-night-320dpi") @Test fun palmaDark() = all("palma-dark")
++    @Config(qualifiers = "w412dp-h772dp-port-320dpi", fontScale = 1.3f) @Test fun palmaLarge() = all("palma-large")
+ 
+     private fun all(tag: String) {
+         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get(); idle()

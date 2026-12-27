@@ -1,0 +1,24 @@
+# The installer's tests on the systems it runs on, against a pretend Palma.
+name: Installer tests
+on:
+  push:
+    paths: ["installer/**", ".github/workflows/installer-tests.yml"]
+  pull_request:
+    paths: ["installer/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python installer/tests/parallel.py

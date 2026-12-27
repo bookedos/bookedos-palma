@@ -1,0 +1,50 @@
+version = 1
+SPDX-PackageName = "BookedOS for the Boox Palma"
+SPDX-PackageSupplier = "BookedOS Development"
+SPDX-PackageDownloadLocation = "https://github.com/bookedos/bookedos-palma"
+
+# Our own work: code, resources, layouts, data, pictures and configuration. Source files carry their own header.
+[[annotations]]
+path = ["**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 BookedOS Development"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+# Our own documentation
+[[annotations]]
+path = ["**/*.md", "docs/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 BookedOS Development"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+[[annotations]]
+path = ["branding/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 BookedOS Development"
+SPDX-License-Identifier = "LicenseRef-BookedOS-Trademarks"
+
+# ---------------------------------------------------------------- third-party files
+[[annotations]]
+path = ["**/gradlew", "**/gradlew.bat", "**/gradle/wrapper/gradle-wrapper.jar", "**/gradle/wrapper/gradle-wrapper.properties"]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright 2015 the original authors (Gradle)"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["apps/camera/app/src/main/assets/tessdata/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "Tesseract OCR contributors (https://github.com/tesseract-ocr)"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The first page of setup: LineageOS's layout, changed for the Palma
+[[annotations]]
+path = ["device/palma/welcome/res/**/welcome_activity.xml"]
+precedence = "override"
+SPDX-FileCopyrightText = ["The LineageOS Project", "2026 BookedOS Development"]
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["LICENSES/**", "LICENSE"]
+precedence = "override"
+SPDX-FileCopyrightText = "The authors of each licence"
+SPDX-License-Identifier = "LicenseRef-Licence-Texts"

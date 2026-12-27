@@ -1,0 +1,54 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -15,8 +15,8 @@
+         // Built for BookedOS on the Go 7 and baked into its system image. Nothing older ever runs it.
+         minSdk = 34
+         targetSdk = 36
+-        versionCode = 12
+-        versionName = "1.1.7"
++        versionCode = 13
++        versionName = "1.1.8"
+     }
+ 
+     buildTypes {
+--- a/app/src/main/java/com/bookedos/weather/ForecastPages.kt
++++ b/app/src/main/java/com/bookedos/weather/ForecastPages.kt
+@@ -395,13 +395,16 @@
+ 
+ /** The table's columns: Time 15%, Conditions 31%, Temp 13%, Chance 15%, Wind 26% of the width. */
+ private val TABLE = floatArrayOf(15f, 31f, 13f, 15f, 26f)
++/** A narrow screen (the Palma, 412 dp): "Chance" needs 50 dp beside its gap, taken from Temp and Wind, which have it to spare. */
++private val TABLE_NARROW = floatArrayOf(15f, 31f, 11.5f, 17.5f, 25f)
++private val MainActivity.cols get() = if (resources.configuration.screenWidthDp < 480) TABLE_NARROW else TABLE
+ 
+ private fun MainActivity.tableHeadings(): View = Ui.horizontal(this).apply {
+     layoutParams = Ui.matchWrap(); setPadding(m, Ui.dp(context, 4f), m, Ui.dp(context, 4f))
+     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+     val names = listOf("Time", "Conditions", "Temp", "Chance", "Wind")
+     for ((i, n) in names.withIndex()) addView(txt(n, Ui.SMALL_SP, 700).apply {
+-        layoutParams = Ui.weighted(TABLE[i])
++        layoutParams = Ui.weighted(cols[i])
+         gravity = if (i == 2 || i == 3) Gravity.END else Gravity.START
+         if (i == 3) setPadding(0, 0, Ui.dp(context, 10f), 0)
+         if (i == 4) setPadding(Ui.dp(context, 10f), 0, 0, 0)
+@@ -415,15 +418,15 @@
+     gravity = Gravity.CENTER_VERTICAL
+     val exact = h.chance?.let { Units.percent(it) } ?: "Not available"
+     contentDescription = "${Times.hour(h.time, zone)}, ${Wmo.words(h.code)}, ${u.t(h.temp)}, chance $exact, wind ${u.wind(h.windSpeed, h.windDir)}"
+-    addView(Ui.digits(context, Times.hour(h.time, zone), 18f).apply { layoutParams = Ui.weighted(TABLE[0]) })
++    addView(Ui.digits(context, Times.hour(h.time, zone), 18f).apply { layoutParams = Ui.weighted(cols[0]) })
+     addView(Ui.horizontal(context).apply {
+-        layoutParams = Ui.weighted(TABLE[1]); gravity = Gravity.CENTER_VERTICAL
++        layoutParams = Ui.weighted(cols[1]); gravity = Gravity.CENTER_VERTICAL
+         addView(icon(Wmo.icon(h.code, h.isDay ?: true), 28f))
+         addView(txt(Wmo.words(h.code), Ui.SMALL_SP).apply { maxLines = 2; setPadding(Ui.dp(context, 8f), 0, Ui.dp(context, 4f), 0) })
+     })
+-    addView(Ui.digits(context, u.t(h.temp), 20f, 700).apply { layoutParams = Ui.weighted(TABLE[2]); gravity = Gravity.END })
+-    addView(Ui.digits(context, h.chance?.let { Units.percent(it) } ?: "--", 18f).apply { layoutParams = Ui.weighted(TABLE[3]); gravity = Gravity.END; setPadding(0, 0, Ui.dp(context, 10f), 0) })
+-    addView(Ui.digits(context, u.wind(h.windSpeed, h.windDir), Ui.SMALL_SP).apply { layoutParams = Ui.weighted(TABLE[4]); maxLines = 2; setPadding(Ui.dp(context, 10f), 0, 0, 0) })
++    addView(Ui.digits(context, u.t(h.temp), 20f, 700).apply { layoutParams = Ui.weighted(cols[2]); gravity = Gravity.END })
++    addView(Ui.digits(context, h.chance?.let { Units.percent(it) } ?: "--", 18f).apply { layoutParams = Ui.weighted(cols[3]); gravity = Gravity.END; setPadding(0, 0, Ui.dp(context, 10f), 0) })
++    addView(Ui.digits(context, u.wind(h.windSpeed, h.windDir), Ui.SMALL_SP).apply { layoutParams = Ui.weighted(cols[4]); maxLines = 2; setPadding(Ui.dp(context, 10f), 0, 0, 0) })
+     for (i in 0 until childCount) getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+ }
+ 

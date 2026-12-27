@@ -1,0 +1,3 @@
+eng.traineddata: Tesseract's English LSTM model from tessdata_fast (Apache License 2.0), as shipped with tesseract 5.5.
+pdf.ttf: Tesseract's glyphless font for the invisible text layer of searchable PDFs (Apache License 2.0).
+Tesseract and Leptonica themselves come from Tesseract4Android 4.9.0 (Apache License 2.0; Leptonica: BSD 2-Clause).

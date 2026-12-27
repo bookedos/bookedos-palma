@@ -1,0 +1,34 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -17,8 +17,8 @@
+         targetSdk = 36
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 25
+-        versionName = "0.1.22"
++        versionCode = 26
++        versionName = "0.1.23"
+     }
+ 
+     buildTypes {
+--- a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
+@@ -430,7 +430,7 @@
+     val wallpaperSet = remember(config) { UserPictures.wallpaperFile(activity).exists() }
+     NavRow("Sleep & wake", if (config.coverClose) "Cover sleeps" else "Cover ignored") { open("sleep") }
+     NavRow("Pictures", if (wallpaperSet) "Your picture" else "Default") { open("pictures") }
+-    NavRow("Pen", if (config.penFast) "Draw ahead" else "Standard") { open("pen") }
++    if (!palmaDevice) NavRow("Pen", if (config.penFast) "Draw ahead" else "Standard") { open("pen") }
+     NavRow("More settings", "") { open("more") }
+     NavRow("Quick Panel", "") { activity.startActivity(Intent(activity, QuickPanelActivity::class.java)) }
+     // the last section, on the device's page only (2026-11-19): the app's name, its version and who made it
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+@@ -219,6 +219,7 @@
+         RefreshStyle.device.forEach { s ->
+             row.addView(TextView(this).apply {
+                 text = s.title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; tag = s.key; maxLines = 1
++                if (resources.configuration.screenWidthDp < 480) { maxLines = 2; textSize = 13f; setPadding(dp(4), 0, dp(4), 0) }   // the Palma: "Page by page" on two lines
+                 layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+                 setOnClickListener {   // checked again under the lock (save with expect): a profile change at any point rebuilds the panel (R11.7)
+                     val c = RefreshStyle.apply(config, "*", s.key)

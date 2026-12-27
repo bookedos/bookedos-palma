@@ -1,0 +1,73 @@
+# Building BookedOS for the Boox Palma
+
+**What you can build from this repository today: the installer, the Camera, and the display engine, E-Ink Settings, Weather
+and Feeds with the shared source. The whole system image cannot be rebuilt from here yet**: "The system image" below lists
+what is missing.
+
+The build runs on macOS, where it was developed; the scripts name Homebrew's tools by path.
+
+## What you need
+
+- Python 3.10 or newer, JDK 21 and the Android SDK build tools (Android Studio's own work).
+- Docker, for the display engine.
+- `e2fsprogs` and `llvm` from Homebrew.
+- About 60 GB free.
+
+## The shared source
+
+The display engine, the other apps and the base recipe come from
+[bookedos-go7](https://github.com/bookedos/bookedos-go7). Clone it to `downloads/shared` in this repository:
+
+```sh
+git clone https://github.com/bookedos/bookedos-go7 downloads/shared
+export BOOKEDOS_BASE=76c4ffd76faf1625a2a29cfccd698a8258e21841
+```
+
+`BOOKEDOS_BASE` is the exact version the Palma's patches are made for. A different one may not take them.
+
+## The parts
+
+The display engine is built in a small Alpine container. Make it once:
+
+```sh
+docker build -t boox-bridge-builder:1 -f downloads/shared/tools/epdbridge/builder.Dockerfile downloads/shared/tools/epdbridge
+```
+
+Then:
+
+```sh
+device/palma/epdbridge/build.sh          # the display engine, from the shared source plus the Palma's patches
+device/palma/epdsettings/build.sh        # E-Ink Settings
+device/palma/apps/build.sh weather       # and feeds
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk"
+(cd apps/camera && ./gradlew assembleRelease test)
+```
+
+## The system image
+
+How it is made, so the steps can be read and checked:
+
+1. `tools/assemble_ginkgo.py` puts together the base from a LineageOS 24 build for a phone with the same class of
+   processor (the Palma's is ARMv8.0, so builds for newer phones do not run on it).
+2. `tools/build_release.py VERSION BUILD` runs the shared recipe on that base with the Palma's additions
+   (`tools/palma_recipe.py`), adds the Palma's own files (`tools/palma_device_layer.py`), checks the security policy
+   against the Palma's, and packs the image folder the installer takes.
+
+These steps do not run for you yet. They need, and this repository does not have:
+
+- the LineageOS build, and Boox's own system for the policy check and the partition table: not ours to hand out
+- the base recipe's other inputs: the packed apps and overlays, each pinned to the exact file that was tested, so an app
+  you build yourself does not match its pin
+- code the Palma compiled on its own first start, kept so that later first starts are shorter
+- the container for the Android tools (`boox-tools:1`), the tethering builder, and the list of private words the finished
+  image is searched for
+
+Making this possible for others is on the list. The installer never carries Boox's files; it takes them from the owner's
+own backup.
+
+## The installer
+
+```sh
+python3 installer/tests/parallel.py      # all tests; no device, no network
+python3 installer/palma.py --dry-run     # the menu with a pretend Palma
+```

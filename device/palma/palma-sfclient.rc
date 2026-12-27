@@ -1,0 +1,11 @@
+# Palma device layer: client composition for every frame (see /system/bin/palma-sfclient.sh).
+service palma_sfclient /system/bin/sh /system/bin/palma-sfclient.sh
+    class core
+    user root
+    group root graphics
+    seclabel u:r:su:s0
+    oneshot
+    disabled
+
+on property:init.svc.surfaceflinger=running
+    start palma_sfclient

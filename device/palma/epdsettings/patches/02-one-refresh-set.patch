@@ -1,0 +1,25 @@
+--- a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
+@@ -520,7 +520,8 @@
+     val experimental = refreshExperimental(config, state)
+     if (!experimental) StockRefresh(activity, config, scope, updateStock) else ExperimentalRefresh(activity, config, scope, update, open)
+     Spacer(Modifier.height(8.dp))
+-    if (state["profile_forced"] == "1") ValueRow("Experimental refreshes", if (experimental) "On" else "Off")
++    if (palmaDevice) { }   // the Palma has one set of refreshes: nothing to switch between
++    else if (state["profile_forced"] == "1") ValueRow("Experimental refreshes", if (experimental) "On" else "Off")
+     else SwitchRow(experimental, "Experimental refreshes") { on -> updateStock { it.copy(refreshExperimental = on) } }
+     ActionBox("Clean screen", modifier = Modifier.padding(top = 12.dp)) { Store.touchRefresh(activity) }
+ }
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -17,8 +17,8 @@
+         targetSdk = 36
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 24
+-        versionName = "0.1.21"
++        versionCode = 25
++        versionName = "0.1.22"
+     }
+ 
+     buildTypes {

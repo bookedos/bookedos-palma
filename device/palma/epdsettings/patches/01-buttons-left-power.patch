@@ -1,0 +1,91 @@
+diff --git a/app/src/main/java/com/bookedos/epdsettings/Choices.kt b/app/src/main/java/com/bookedos/epdsettings/Choices.kt
+index b6c3ee3..95d4f65 100644
+--- a/app/src/main/java/com/bookedos/epdsettings/Choices.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/Choices.kt
+@@ -98,7 +98,7 @@ object ButtonSets {
+ /** One line of the bridge's button log in the screen's words: "lower tap -> scroll_down : scroll gesture down (...)" is "Lower tap: Scroll down". */
+ fun friendlyBtnLine(raw: String): String {
+     val line = raw.trim()
+-    val press = Regex("^(upper|lower|both)\\s*(tap|hold|held)?\\s*->\\s*(.+)$").find(line)
++    val press = Regex("^(upper|lower|both|left|power)\\s*(tap|hold|held)?\\s*->\\s*(.+)$").find(line)
+     if (press != null) {
+         val (who, how, what) = press.destructured
+         val name = (who.replaceFirstChar { it.uppercase() } + if (how.isNotEmpty()) " $how" else "")
+@@ -110,7 +110,7 @@ fun friendlyBtnLine(raw: String): String {
+         }
+         return "$name: $action"
+     }
+-    Regex("^(upper|lower|both): pressed while asleep.*$").find(line)?.let { return it.groupValues[1].replaceFirstChar { c -> c.uppercase() } + ": ignored while asleep" }
++    Regex("^(upper|lower|both|left): pressed while asleep.*$").find(line)?.let { return it.groupValues[1].replaceFirstChar { c -> c.uppercase() } + ": ignored while asleep" }
+     return line.replace('_', ' ').replaceFirstChar { it.uppercase() }
+ }
+ 
+diff --git a/app/src/main/java/com/bookedos/epdsettings/Config.kt b/app/src/main/java/com/bookedos/epdsettings/Config.kt
+index 1bddcb4..2b6717a 100644
+--- a/app/src/main/java/com/bookedos/epdsettings/Config.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/Config.kt
+@@ -49,7 +49,7 @@ enum class Mode(val key: String, val title: String, val blurb: String, val hidde
+ 
+ data class AppMode(val pkg: String, val mode: Mode)
+ 
+-/** One physical-button assignment. scope "*" = device default, otherwise a package. slot: ut uh lt lh both. */
++/** One physical-button assignment. scope "*" = device default, otherwise a package. slot: ut uh lt lh both (the Palma also xt xh pt ph). */
+ data class BtnRule(val scope: String, val slot: String, val action: String)
+ 
+ object BtnActions {
+@@ -64,10 +64,16 @@ object BtnActions {
+         "preset_next" to "Next preset", "back" to "Back", "touch_lock" to "Toggle touch lock", "none" to "No action",
+     )
+     val holdOnly = listOf("repeat" to "Repeat the tap action")
+-    fun label(key: String) = (all + holdOnly).firstOrNull { it.first == key }?.second ?: key
++    /** offered on the Palma, whose power button is a Buttons slot too (2026-12-02) */
++    val power = listOf("sleep" to "Sleep", "power_menu" to "Power menu")
++    fun label(key: String) = (all + holdOnly + power).firstOrNull { it.first == key }?.second ?: key
+     val slots = listOf("ut" to "Upper tap", "uh" to "Upper hold", "lt" to "Lower tap", "lh" to "Lower hold", "both" to "Both held")
+     /** stock: the rocker is the volume rocker, nothing on hold or both */
+     val defaults = mapOf("ut" to "vol_up", "lt" to "vol_down", "uh" to "none", "lh" to "none", "both" to "none")
++    /** the Palma's left button (key 250) and power button, 2026-12-02; not part of the rocker sets */
++    val leftSlots = listOf("xt" to "Left tap", "xh" to "Left hold")
++    val powerSlots = listOf("pt" to "Power tap", "ph" to "Power hold")
++    val extraDefaults = mapOf("xt" to "refresh", "xh" to "none", "pt" to "sleep", "ph" to "power_menu")
+     /** the reading mapping offered as one tap */
+     val reading = mapOf("ut" to "prev_page", "lt" to "next_page", "uh" to "refresh", "lh" to "quick_adjust", "both" to "touch_lock")
+     fun note(key: String) = when (key) {
+@@ -430,7 +436,7 @@ fun Config.withScopeBtn(pkg: String, slot: String, action: String?): Config {
+ fun Config.btnAction(pkg: String, slot: String): String =
+     btnRules.firstOrNull { it.scope == pkg && it.slot == slot }?.action
+         ?: (if (pkg != "*") btnRules.firstOrNull { it.scope == "*" && it.slot == slot }?.action else null)
+-        ?: BtnActions.defaults[slot] ?: "none"
++        ?: BtnActions.defaults[slot] ?: BtnActions.extraDefaults[slot] ?: "none"
+ fun Config.applyProfile(pkg: String, p: Profile): Config =
+     withScopeMode(pkg, p.mode).withScopeEnh(pkg, p.enh, p.invert, p.weight).copy(presetOf = presetOf + (pkg to p.name))
+ /** Everything one app carries, removed: back to the device defaults. */
+diff --git a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
+index 14d49c0..e6060ee 100644
+--- a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
+@@ -527,12 +527,14 @@ private fun ButtonsPage(activity: ComponentActivity, config: Config, scope: Stri
+     Chips(ButtonSets.all.map { it.key to it.title }, set?.key ?: "") { k -> update(ButtonSets.apply(config, scope, ButtonSets.all.first { it.key == k })) }
+     Spacer(Modifier.height(8.dp))
+     var editingSlot by remember { mutableStateOf<String?>(null) }
+-    BtnActions.slots.forEach { (slot, name) ->
++    // the Palma: its left button in every scope, its power button for the device only (2026-12-02)
++    val shownSlots = BtnActions.slots + (if (palmaDevice) BtnActions.leftSlots + (if (scope == "*") BtnActions.powerSlots else emptyList()) else emptyList())
++    shownSlots.forEach { (slot, name) ->
+         val own = config.btnRules.firstOrNull { it.scope == scope && it.slot == slot }
+         NavRow(name, BtnActions.label(config.btnAction(scope, slot)) + (if (scope != "*" && own == null) " (device)" else "")) { editingSlot = if (editingSlot == slot) null else slot }
+         // the slot's choices open under its row (no dialog); a choice closes them
+         if (editingSlot == slot) {
+-            val opts = (if (slot.endsWith("h")) BtnActions.holdOnly else emptyList()) + BtnActions.all
++            val opts = (if (slot.endsWith("h") && slot != "ph") BtnActions.holdOnly else emptyList()) + BtnActions.all + (if (palmaDevice) BtnActions.power else emptyList())
+             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                 RadioList(opts + (if (scope != "*") listOf("\u0000device" to "Use the device mapping") else emptyList()), config.btnAction(scope, slot)) { k ->
+                     update(config.withScopeBtn(scope, slot, if (k == "\u0000device") null else k)); editingSlot = null
+@@ -758,6 +760,7 @@ private fun ButtonDiagram() {
+             Text(if (palmaDevice) "Upper button (volume up)" else "Upper button", fontSize = 18.sp)
+             Spacer(Modifier.height(12.dp))
+             Text(if (palmaDevice) "Lower button (volume down)" else "Lower button", fontSize = 18.sp)
++            if (palmaDevice) { Spacer(Modifier.height(12.dp)); Text("Left button", fontSize = 18.sp); Spacer(Modifier.height(12.dp)); Text("Power button", fontSize = 18.sp) }
+         }
+     }
+ }

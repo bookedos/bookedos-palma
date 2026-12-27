@@ -1,0 +1,268 @@
+--- a/epdbridge.c
++++ b/epdbridge.c
+@@ -170,11 +170,19 @@
+     fprintf(stderr, "epdbridge: device %s, panel %dx%d\n", dev_name, scr_w, scr_h);
+ }
+ static unsigned long palma_fixed = 0;
++/* live_dither (2026-12-02, off by default): the finder's fast paints go out as stock's video request does, waveform 4 with
++   flags 0x2000, so the driver dithers the finder's greys itself (reports/stock-video-2026-12-02/FINDINGS.md: stock sends
++   exactly 0x2000 on waveform 4 for Speed and video; the kernel's 0x2000 path is Atkinson with a frame-to-frame debounce).
++   On the Palma that one value passes the filter below only on waveform 4 while the finder is live; every other flag stays
++   0 (0x10000 whitens the panel, 0x200000 blanks it). */
++static int cfg_live_dither = 0, live_mode_now = 0; static long live_dither_sends = 0;
+ static int ebc_send(int fd, struct ebc_update *u) {   /* every 0x700c of the daemon; the Palma rules in the profile block */
+     if (IS_PALMA) {
+         unsigned w0 = u->waveform_mode, f0 = u->flags;
+         if (u->waveform_mode != 1 && u->waveform_mode != 2 && u->waveform_mode != 4) u->waveform_mode = 2;
+-        u->flags = 0; u->dither = 0; u->quant_bit = 0; memset(&u->alt_buffer_data, 0, sizeof u->alt_buffer_data);
++        int keep_dither = cfg_live_dither && live_mode_now && u->waveform_mode == 4 && f0 == 0x2000;
++        u->flags = keep_dither ? 0x2000 : 0; u->dither = 0; u->quant_bit = 0; memset(&u->alt_buffer_data, 0, sizeof u->alt_buffer_data);
++        if (keep_dither) { f0 = 0; if (live_dither_sends++ < 3) fprintf(stderr, "epdbridge: palma: finder paint with flags 0x2000 (live_dither) %u,%u %ux%u\n", u->left, u->top, u->width, u->height); }
+         if (u->update_mode > 1) u->update_mode = 1;
+         if (u->left >= (unsigned)SCREEN_W || u->top >= (unsigned)SCREEN_H || !u->width || !u->height) return 0;
+         if (u->left + u->width > (unsigned)SCREEN_W) u->width = SCREEN_W - u->left;
+@@ -298,6 +306,12 @@
+ static int cfg_wave_dither = 0;
+ static int cfg_cold = -1;             /* config cold= (settings app brightness slider) */   /* config wave_live/wave_small override the mode table */          /* config live=0 disables in-motion updates (settle only) */
+ static int rect_w = 1264, rect_h = 1680;   /* config rect_w/rect_h: test knobs for the update rectangle */
++/* The finder's box (2026-12-02, camera-finder review, plan step 2): the camera names it with a ring slot carrying
++   flag 128 (panel pixels after the Palma's conversion). While it is known and the finder is live, a live paint is the
++   whole box in real A2 (a moved edge inside an 8 px block no longer slips through the block diff), a change outside it
++   waits for the settle, and the settle is GC16 (the controls and a still finder in greys). Forgotten when the finder
++   leaves the front. */
++static int live_box_ok = 0, lb_x = 0, lb_y = 0, lb_w = 0, lb_h = 0; static long live_box_paints = 0;
+ static int regions = 2;                             /* 1: screencap diff (200 ms), 2: composed framebuffer diff via DRM (~5 ms, default), 0: off */
+ 
+ static int bands = 8;                               /* config bands=N: partial updates as N strips (18 stress rounds, 0 lockups with in-motion updates) */
+@@ -973,7 +987,7 @@
+ #include <poll.h>
+ #include <sys/wait.h>
+ #include <signal.h>
+-static int key_fds[4]; static int n_key_fds = 0; static double power_down_at = 0; static int power_menu_fired = 0, power_down_asleep = 0;
++static int key_fds[4]; static int n_key_fds = 0; static double power_down_at = 0; static int power_menu_fired = 0, power_down_asleep = 0, power_late_menu = 0;
+ /* The stylus. This digitizer has no Wacom layer: the pen is the capacitive controller's own
+    active pen channel (USI), reported on its own input device with pressure and tilt. We read it
+    but must NEVER grab it, or Android stops receiving the strokes we are trying to draw. */
+@@ -2923,6 +2937,18 @@
+         struct ering_slot r = ering->slot[ering_tail % ERING_SLOTS];
+         ering_tail++;
+         if (ring_turn_hint(r.w, r.h, r.flags)) { turn_hint_at = now(); continue; }   /* a page turn announced (reader_turn_plain); an empty slot, which a daemon without this drops */
++        /* The Palma (2026-12-02, camera-finder review finding 2): every app writes its boxes in the panel's
++           natural portrait pixels (824 wide, 1648 tall: DaemonRegion and the apps' own backends undo the display
++           rotation), but this panel is driven landscape, 1648 x 824 (panel x = UI y, panel y = 823 - UI x, measured
++           2026-11-20). Unconverted, a box below row 824 was thrown away and one above it painted the wrong part of the
++           glass. Converted here, once, for every slot. */
++        if (IS_PALMA) { int ux0 = r.x, ux1 = r.x + r.w; if (ux1 > SCREEN_H) ux1 = SCREEN_H;   /* the portrait width is the panel's height */
++            int py = SCREEN_H - ux1, ph = ux1 - ux0; r.x = r.y; r.w = r.h; r.y = (uint16_t)(py < 0 ? 0 : py); r.h = (uint16_t)(ph > 0 ? ph : 0); }
++        if (r.flags & 128) {   /* the finder's box: see live_box_ok */
++            if (r.w && r.h && r.x < SCREEN_W && r.y < SCREEN_H) { lb_x = r.x; lb_y = r.y; lb_w = r.x + r.w > SCREEN_W ? SCREEN_W - r.x : r.w; lb_h = r.y + r.h > SCREEN_H ? SCREEN_H - r.y : r.h;
++                live_box_ok = 1; fprintf(stderr, "epdbridge: live: the finder's box %d,%d %dx%d\n", lb_x, lb_y, lb_w, lb_h); }
++            continue;
++        }
+         if (!r.w || !r.h || r.x >= SCREEN_W || r.y >= SCREEN_H) { ering_bad++; continue; }
+         int x1 = r.x + r.w - 1, y1 = r.y + r.h - 1;
+         if (x1 > SCREEN_W - 1) x1 = SCREEN_W - 1; if (y1 > SCREEN_H - 1) y1 = SCREEN_H - 1;
+@@ -4813,7 +4839,8 @@
+         else if (!strcmp(k, "ink_w")) { ink_w = atoi(v); if (ink_w < 1) ink_w = 1; if (ink_w > 12) ink_w = 12; }
+         else if (!strcmp(k, "pen_gate_ms")) { pen_gate_ms = atoi(v); if (pen_gate_ms < 80) pen_gate_ms = 80; if (pen_gate_ms > 600) pen_gate_ms = 600; }
+         else if (!strcmp(k, "wave_pen")) cfg_wave_pen = wave_ok(atoi(v), cfg_wave_pen);
+-        else if (!strcmp(k, "live_gate_ms")) { live_gate_ms = atoi(v); if (live_gate_ms < 110) live_gate_ms = 110; if (live_gate_ms > 500) live_gate_ms = 500; }   /* floor: A2 itself takes about 103 ms a pass */
++        else if (!strcmp(k, "live_dither")) cfg_live_dither = atoi(v) == 1;
++        else if (!strcmp(k, "live_gate_ms")) { live_gate_ms = atoi(v); if (live_gate_ms < 40) live_gate_ms = 40; if (live_gate_ms > 500) live_gate_ms = 500; }   /* floor: A2 itself takes about 103 ms a pass */
+         else if (!strcmp(k, "web_gate_ms")) { web_gate_ms = atoi(v); if (web_gate_ms < 60) web_gate_ms = 60; if (web_gate_ms > 500) web_gate_ms = 500; }   /* floor: below the panel's own update time the driver stacks updates and locks */
+         else if (!strcmp(k, "live")) cfg_live = atoi(v);
+         else if (!strcmp(k, "animate")) anim_assist = atoi(v);
+@@ -4940,6 +4967,7 @@
+        screen, and resetting on that wiped every stroke's samples immediately after the stroke. */
+     if (ovr_changed) { lat_n = 0; lat_i = 0; loop_n = 0; loop_i = 0; dbg_syn = 0; dbg_sent = 0; pen_fast_wake = 0; first_n = 0; first_i = 0; hover_warm = 0; syn_dropped = 0; fb_stale = 0; fb_remaps = 0; fb_hits = 0; plot_held = 0; memset(sec_max, 0, sizeof sec_max); }
+     conf_mtime = st.st_mtime; conf_mtime_ns = (long)st.st_mtim.tv_nsec; conf_size = st.st_size; ovr_mtime = ovr_now; ovr_mtime_ns = ovr_ns; ovr_size = ovr_sz; conf_changed_at = now();
++    cfg_live_dither = 0; live_gate_ms = 125;   /* the finder's keys back to their defaults when a reload drops them */
+     n_app_modes = 0; n_draw_apps = 0; n_btn_rules = 0; cfg_btn_hold_ms = 600; cfg_btn_repeat_delay_ms = 500; cfg_btn_repeat_ms = 250; cfg_btn_reverse = 0; cfg_btn_follow_rotation = 1; cfg_btn_guard_ms = 0; cfg_btn_double = 0; cfg_btn_double_ms = 250; cfg_clean_after_ime = 1; cfg_page_hold_ms = 300; n_drag_settle = 0; cfg_volume_panel = 1; n_page_key = 0;
+     int prev_adb_root = cfg_adb_root; cfg_adb_root = 1;   /* default on: a removed key means root again */
+     switch_quiet_ms = 1000;   /* a removed key means the default */
+@@ -5751,13 +5779,14 @@
+    (tap / hold / both / repeat, device default or per app) and the chosen key goes out through a
+    uinput keyboard in under a millisecond. Config (epd.conf):
+      btn=<scope>:<slot>=<action>   scope * (device) or a package; slot ut uh lt lh both (upper tap,
+-                                   upper hold, lower tap, lower hold, both held)
++                                   upper hold, lower tap, lower hold, both held); the Palma also xt xh
++                                   (left button tap, hold) and pt ph (power tap, power held 2 s)
+      btn_hold_ms btn_repeat_delay_ms btn_repeat_ms btn_reverse btn_follow_rotation btn_guard_ms
+      btn_double (0/1) btn_double_ms  clean_after_ime (0 never, 1 after residue, 2 always)
+    Actions: prev_page next_page (PAGE_UP/DOWN keys) scroll_up scroll_down (a gesture by our
+    accessibility service, distance from scroll_pct) vol_up vol_down (the raw rocker) refresh
+    page_refresh quick_adjust light_up light_down warm_up warm_down ink_cycle preset_next back
+-   touch_lock none repeat (hold slots only: repeat the tap action while held).
++   touch_lock sleep power_menu none repeat (hold slots only: repeat the tap action while held).
+    State for the app: APP_DIR/state (fg, class, touch_lock, cold, warm, adjust); APP_DIR/btn_log
+    (one line per press: what was detected, what was delivered). */
+ #include <linux/uinput.h>
+@@ -6061,6 +6090,11 @@
+     /* default = stock: the rocker is the volume rocker, nothing on hold, nothing on both. Kindle's own
+        volume-key paging and Android's volume keep working unless an app profile says otherwise. */
+     if (!strcmp(slot, "ut")) return "vol_up"; if (!strcmp(slot, "lt")) return "vol_down";
++    /* the Palma's left button (key 250) and the power button (2026-12-02, asked for to the Buttons page):
++       slots xt xh (left tap, hold) and pt ph (power tap while awake, power held 2 s). Left tap cleans the screen;
++       the power button sleeps and its hold opens the power menu, as before. */
++    if (!strcmp(slot, "xt")) return "refresh";
++    if (!strcmp(slot, "pt")) return "sleep"; if (!strcmp(slot, "ph")) return "power_menu";
+     return "none";
+ }
+ static void touch_lock_set(int on, const char *why) {
+@@ -6136,8 +6170,10 @@
+     } else if (!strcmp(action, "preset_next")) { app_cmd("preset_next"); delivered = "next preset (app)";
+     } else if (!strcmp(action, "back")) { send_key(KEY_BACK); delivered = "BACK key";
+     } else if (!strcmp(action, "touch_lock")) { touch_lock_set(!touch_locked, "button"); delivered = touch_locked ? "touch lock on" : "touch lock off";
++    } else if (!strcmp(action, "sleep")) { begin_sleep(t); delivered = "sleep";
++    } else if (!strcmp(action, "power_menu")) { system("/system/bin/am start -n com.bookedos.epdsettings/.PowerMenuActivity >/dev/null 2>&1 &"); delivered = "power menu opened";
+     } else delivered = "no action";
+-    char b[400]; snprintf(b, sizeof b, "%s%s -> %s : %s%s", slot[0] == 'u' ? "upper " : slot[0] == 'l' ? "lower " : "", !strcmp(slot, "both") ? "both held" : slot[1] == 't' ? "tap" : "hold", action, delivered, repeat_n ? " (repeat)" : "");
++    char b[400]; snprintf(b, sizeof b, "%s%s -> %s : %s%s", slot[0] == 'u' ? "upper " : slot[0] == 'l' ? "lower " : slot[0] == 'x' ? "left " : slot[0] == 'p' ? "power " : "", !strcmp(slot, "both") ? "both held" : slot[1] == 't' ? "tap" : "hold", action, delivered, repeat_n ? " (repeat)" : "");
+     btn_log(b); if (verbose) fprintf(stderr, "epdbridge: button %s\n", b);
+ }
+ static void btn_tap(int which, double t) {
+@@ -6205,9 +6241,34 @@
+             if (cfg_btn_double) { btn[which].tap_pending = 1; btn[which].last_tap = t; }   /* wait btn_double_ms for a second tap */
+             else btn_tap(which, t);
+         }
++    }
++}
++/* The Palma's left button (gpio-keys key 250; 2026-12-02, read and ignored until now): one button, a tap and a hold
++   (slots xt xh) through the same rules and actions as the rocker. With nothing on the hold the tap fires on the press;
++   otherwise on a release before btn_hold_ms. "repeat" on the hold repeats the tap action while held. */
++static struct { int down; double down_at; int hold_fired; int consumed; int repeats; double next_repeat; } lbtn;
++static void left_event(int value, double t) {
++    if (!cfg_vol_asleep && (screen_off || sleeping)) { if (value == 1) btn_log("left: pressed while asleep, dropped"); lbtn.down = 0; return; }
++    if (value == 1) {
++        lbtn.down = 1; lbtn.down_at = t; lbtn.hold_fired = 0; lbtn.consumed = 0; lbtn.repeats = 0; lbtn.next_repeat = 0;
++        if (!strcmp(btn_action_for("xh"), "none") && !cfg_btn_guard_ms) { lbtn.consumed = 1; btn_run("xt", btn_action_for("xt"), t, 0); }
++    } else if (value == 0 && lbtn.down) {
++        lbtn.down = 0; double held = t - lbtn.down_at;
++        if (lbtn.consumed || lbtn.hold_fired) return;
++        if (cfg_btn_guard_ms > 0 && held * 1000 < cfg_btn_guard_ms) { btn_log("left: press too short, ignored (accidental-press guard)"); return; }
++        if (held * 1000 < cfg_btn_hold_ms) btn_run("xt", btn_action_for("xt"), t, 0);
+     }
+ }
++static void left_tick(double t) {
++    if (!lbtn.down || lbtn.consumed) return;
++    const char *act = btn_action_for("xh"); double held = t - lbtn.down_at;
++    if (!strcmp(act, "repeat")) {
++        if (!lbtn.hold_fired && held * 1000 >= cfg_btn_hold_ms) { lbtn.hold_fired = 1; btn_run("xt", btn_action_for("xt"), t, 0); lbtn.next_repeat = t + cfg_btn_repeat_delay_ms / 1000.0; }
++        else if (lbtn.hold_fired && t >= lbtn.next_repeat) { lbtn.repeats++; btn_run("xt", btn_action_for("xt"), t, lbtn.repeats); lbtn.next_repeat = t + cfg_btn_repeat_ms / 1000.0; }
++    } else if (!lbtn.hold_fired && held * 1000 >= cfg_btn_hold_ms) { lbtn.hold_fired = 1; lbtn.consumed = 1; btn_run("xh", act, t, 0); }
++}
+ static void buttons_tick(double t) {
++    left_tick(t);
+     if (deferred_full_at > 0 && t >= deferred_full_at && !driver_busy(t)) { deferred_full_at = 0; want_full = 1; flash_owed = 1; dirty = 1; last_frame = t; }
+     if (adjust_mode) {
+         if (btn[0].down && btn[1].down && both_down_at > 0 && !both_fired && t - both_down_at >= cfg_btn_hold_ms / 1000.0) { both_fired = 1; send_key(KEY_ESC); }
+@@ -6243,11 +6304,20 @@
+ static void keys_tick(double t) {
+     /* the power menu opens after two seconds of holding, while the button is still down (2026-09-17:
+        it used to wait for the release) */
++    /* the hold is a Buttons slot (ph, 2026-12-02): the power menu by default. Held from sleep it is always the menu;
++       mapped to anything else, holding on to 6 s still opens the menu, so restart and power off stay in reach. */
+     if (power_down_at > 0 && !power_menu_fired && t - power_down_at >= 2.0) {
+         power_menu_fired = 1;
+-        if (screen_off || sleeping) begin_wake(t, "power");
+-        system("/system/bin/am start -n com.bookedos.epdsettings/.PowerMenuActivity >/dev/null 2>&1 &"); fprintf(stderr, "epdbridge: held 2 s -> power menu\n");
++        const char *ph = btn_action_for("ph");
++        if (power_down_asleep || screen_off || sleeping || !strcmp(ph, "power_menu")) {
++            if (screen_off || sleeping) begin_wake(t, "power");
++            system("/system/bin/am start -n com.bookedos.epdsettings/.PowerMenuActivity >/dev/null 2>&1 &"); fprintf(stderr, "epdbridge: held 2 s -> power menu\n");
++        } else { btn_run("ph", ph, t, 0); power_late_menu = 1; }
+     }
++    if (power_down_at > 0 && power_late_menu == 1 && t - power_down_at >= 6.0) {
++        power_late_menu = 2;
++        if (!screen_off && !sleeping) { system("/system/bin/am start -n com.bookedos.epdsettings/.PowerMenuActivity >/dev/null 2>&1 &"); btn_log("power held 6 s -> power menu"); }
++    }
+     struct input_event ev;
+     for (int i = 0; i < n_key_fds; i++) {
+         while (read(key_fds[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
+@@ -6268,7 +6338,7 @@
+                 continue;
+             }
+             if (ev.code == KEY_POWER) {
+-                if (ev.value == 1) { power_down_at = t; power_menu_fired = 0; power_down_asleep = screen_off || sleeping; }
++                if (ev.value == 1) { power_down_at = t; power_menu_fired = 0; power_late_menu = 0; power_down_asleep = screen_off || sleeping; }
+                 else if (ev.value == 0 && power_down_at > 0) {
+                     power_down_at = 0;
+                     if (power_menu_fired) power_menu_fired = 0;   /* the menu came up while the button was still held (2 s, below); the release does nothing more */
+@@ -6283,7 +6353,7 @@
+                        waking). That setting is empty here, and the power path is not worth another change while
+                        the reader is in use; it needs the device unlocked to test. */
+                     else if (power_down_asleep) fprintf(stderr, "epdbridge: power press woke the panel; nothing to do on release\n");
+-                    else begin_sleep(t);
++                    else { const char *pt = btn_action_for("pt"); if (!strcmp(pt, "sleep")) begin_sleep(t); else btn_run("pt", pt, t, 0); }   /* the tap is a Buttons slot (pt): sleep by default */
+                 }
+             } else if (ev.code == KEY_WAKEUP && ev.value == 1) {
+                 /* cover opened */
+@@ -6304,7 +6374,7 @@
+                 }
+                 btn_event(ev.code == KEY_VOLUMEUP ? 0 : 1, ev.value, t);
+                 if (ev.value == 0 && !adjust_mode) stock_on_release("page key up");   /* stock counts the key going up, whatever it was turned into (R3.4) */
+-            }
++            } else if (ev.code == 250 && (ev.value == 0 || ev.value == 1)) left_event(ev.value, t);   /* the Palma's left button */
+         }
+     }
+ }
+@@ -6976,7 +7046,7 @@
+     stock_sync(0);
+     m = stock_ours_mode(m);   /* our Fast or Auto chosen beside the stock modes */
+     web_mode = (m == MODE_WEB);
+-    live_mode = (m == MODE_LIVE);
++    live_mode = (m == MODE_LIVE); live_mode_now = live_mode; if (!live_mode) live_box_ok = 0;
+     switch (m) {
+     /* Measured 2026-09-06 (scripts/gsi/stress-matrix*.sh): the X waveform (4) locks the
+        controller every time and is never used. A2 in motion + GC16 at rest was clean in
+@@ -7929,7 +7999,7 @@
+         return (pen_gate_ms < floor_ms ? floor_ms : pen_gate_ms) / 1000.0;
+     }
+     if (wave == WAVE_A2) return web_mode ? web_gate_ms / 1000.0 : 0.24;
+-    if (wave == WAVE_A2_REAL) return web_mode ? web_gate_ms / 1000.0 : 0.16;   /* 103 ms measured */
++    if (wave == WAVE_A2_REAL) return web_mode ? web_gate_ms / 1000.0 : (live_mode && live_box_ok) ? live_gate_ms / 1000.0 : 0.16;   /* the finder: one gate, live_gate_ms (stock sends ~25 a second in this waveform) */   /* 103 ms measured */
+     /* Regal measures 266 ms on this panel's own waveform file, not the 374 ms the old table claimed,
+        so it was gated for 0.75 s: 2.8x its real cost. That single wrong constant is why "Regal mode"
+        has always felt like a page-turn-only mode. 0.34 keeps ~70 ms of margin over the measurement. */
+@@ -10548,6 +10618,7 @@
+     if (cfg_wave_dither && !in_keyguard && !own_ui &&
+         (cfg_wave_dither != 2 || (send_src < 0 && !cleanup_sending && !settled_send && wave_two_tone(wave) && !full)))
+         u.flags |= EPDC_FLAG_USE_DITHERING_Y1;
++    if (cfg_live_dither && live_mode && live_box_ok && wave == WAVE_A2_REAL && !full && !in_keyguard) u.flags = EPDC_FLAG_USE_DITHERING_Y1;   /* live_dither: the finder as stock video */
+     /* type_y1 (2026-10-26, docs/PLAY_RENDERING_FAULT_TREE.md): DU drives a pixel only when its target is pure black or pure
+        white (decoded from the installed waveform file, slot 1). Play draws its typed text in dark grey (darkest level 31 of 255),
+        so a DU of Play's line drew none of the new letters, and the driver then took the line as done (a GC16 partial after it
+@@ -11807,10 +11878,15 @@
+                     live_now ? "" : " not live (live=0, a hold or the switch quiet)", t - last_live > live_every ? "" : " paced", t >= busy_until ? "" : " gated", driver_busy(t) ? " driver busy" : "",
+                     last_live > 0 ? (t - last_live) * 1000 : 0.0, busy_until > t ? (busy_until - t) * 1000 : 0.0, t_down ? "down" : "lifted"); }
+             if (live_now && cfg_app_live && pen_down && ering && owned_pkg(fg_pkg) && ering_fast_at >= pen_down_at) { live_now = 0; app_live_skips++; }   /* app_live: see its declaration */
++            if (live_mode && live_box_ok && !in_keyguard) wave_small = WAVE_GC16;   /* the finder's box known: settles in greys */
+             if (live_now && t - last_live > live_every && t >= busy_until && !driver_busy(t)) {
+                 int have = !regions || (pre_merged ? pending : detect_merge());   /* the blink check already captured this frame */
+                 if (lt && !have) { live_trace_at = t; fprintf(stderr, "epdbridge: live: frame %d at +%.0f ms of the burst, not painted: no changed region\n", burst, (t - burst_t0) * 1000); }
+                 if (pen_down && !have) dbg_noregion++;
++                if (have && live_mode && live_box_ok && !in_keyguard) {
++                    if (rx < lb_x + lb_w && rx + rw > lb_x && ry < lb_y + lb_h && ry + rh > lb_y) { rx = lb_x; ry = lb_y; rw = lb_w; rh = lb_h; live_box_paints++; }
++                    else { last_live = t; have = 0; }   /* only the controls changed: the settle paints them in greys */
++                }
+                 if (have) {
+                     /* a small change (a checkbox, a key press, a clock digit) is cheap in the
+                        quality waveform and leaves no two-tone residue behind */
+@@ -12429,7 +12505,7 @@
+                An explicit full_every still wins. 10 matches stock Onyx's "AF 10", a full refresh every
+                10 page turns, which is the behaviour this build has been missing since it shipped. */
+             int clean_period = clean_every(clean_manual, own_ui, full_every, (!wave_two_tone(wave_live) && !wave_two_tone(wave_small)) || cur_dark > 0);   /* darkened pages: the residue of ink-black text shows, so the stock reader's "full refresh every 10 pages" applies whatever the mode (2026-09-17) */   /* our own pages: Regal/GC16 only, nothing to clean, and a periodic whole-screen flash after a slider drag is exactly what they must not do */
+-            if (selfclean_pkg(fg_pkg)) clean_period = 0;   /* the app schedules its own cleans */
++            if (selfclean_pkg(fg_pkg) || live_mode) clean_period = 0;   /* the app schedules its own cleans; the live finder: none while framing (finder review finding 6) */
+             if (stock_active()) clean_period = 0;   /* stock's only automatic clean is the tap count (stock_marks) */
+             settled_send = 1;
+             /* The reader owns its page: while its own request for the page is waiting (for the previous drive's gate), the
+@@ -12740,7 +12816,7 @@
+             int ink_recent = PLOTTER_OWNS || (pen_up_at > 0 && t - pen_up_at < 3.0);
+             if (clean_manual) want_clean = 0;
+             if (screen_off || sleeping || in_keyguard || boot_hold || !booted) flash_owed = 1;
+-            int a2_due = !clean_manual && a2_dirty && a2_full && !ink_recent && (hands_off || (a2_first_at > 0 && t - a2_first_at > 4.0));
++            int a2_due = !clean_manual && a2_dirty && a2_full && !ink_recent && !live_mode && (hands_off || (a2_first_at > 0 && t - a2_first_at > 4.0));
+             /* A switch clean with nothing left to clean is dropped: the settled pass had just covered the residue,
+                and the switch clean then sent a second whole-screen flash 0.75 s after the first, at nearly every
+                app switch in Fast mode (the owner's session, 2026-09-14 20:00). "Every switch" (2) still flashes. */

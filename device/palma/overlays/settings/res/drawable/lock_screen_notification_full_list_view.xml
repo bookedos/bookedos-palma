@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The lock screen notifications illustration (full list view) drawn as the Boox Palma,
+     tools/illustrations/palma_lock_screen_art.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="412dp" android:height="301dp" android:viewportWidth="412" android:viewportHeight="301">
+    <!-- the body, outline 3 wide, running off the foot of the canvas -->
+    <path android:fillColor="#FF000000" android:pathData="M131.0,54.1A24.12,24.12 0,0 1 155.1,30.0H256.9A24.12,24.12 0,0 1 281.0,54.1V301.0H131.0Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M134.0,54.1A21.12,21.12 0,0 1 155.1,33.0H256.9A21.12,21.12 0,0 1 278.0,54.1V301.0H134.0Z"/>
+    <!-- the screen, 1:2, an even bezel -->
+    <path android:fillColor="#FF000000" android:pathData="M147.0,59.5A5.36,5.36 0,0 1 152.4,54.1H259.6A5.36,5.36 0,0 1 265.0,59.5V301.0H147.0Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M150.0,59.5A2.3600000000000003,2.3600000000000003 0,0 1 152.4,57.1H259.6A2.3600000000000003,2.3600000000000003 0,0 1 262.0,59.5V301.0H150.0Z"/>
+    <!-- the power key and the volume rocker on the right edge, the customisable key on the left -->
+    <path android:fillColor="#FF000000" android:pathData="M284.3,70.2H285.9A3.216,3.216 0,0 1 289.1,73.4V91.1A3.216,3.216 0,0 1 285.9,94.3H284.3A3.216,3.216 0,0 1 281.0,91.1V73.4A3.216,3.216 0,0 1 284.3,70.2Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M284.0,72.2H286.1A1,1 0,0 1 287.1,73.2V91.3A1,1 0,0 1 286.1,92.3H284.0A1,1 0,0 1 283.0,91.3V73.2A1,1 0,0 1 284.0,72.2Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M284.3,110.4H285.9A3.216,3.216 0,0 1 289.1,113.6V158.1A3.216,3.216 0,0 1 285.9,161.3H284.3A3.216,3.216 0,0 1 281.0,158.1V113.6A3.216,3.216 0,0 1 284.3,110.4Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M284.0,112.4H286.1A1,1 0,0 1 287.1,113.4V158.3A1,1 0,0 1 286.1,159.3H284.0A1,1 0,0 1 283.0,158.3V113.4A1,1 0,0 1 284.0,112.4Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M126.1,129.2H127.7A3.216,3.216 0,0 1 131.0,132.4V152.7A3.216,3.216 0,0 1 127.7,156.0H126.1A3.216,3.216 0,0 1 122.9,152.7V132.4A3.216,3.216 0,0 1 126.1,129.2Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M125.9,131.2H128.0A1,1 0,0 1 129.0,132.2V153.0A1,1 0,0 1 128.0,154.0H125.9A1,1 0,0 1 124.9,153.0V132.2A1,1 0,0 1 125.9,131.2Z"/>
+    <!-- the status line: a clock at the left, battery at the right -->
+    <path android:fillColor="#FF000000" android:pathData="M156.0,64.1H176.0V68.1H156.0Z M242.0,64.1H254.0V68.1H242.0Z"/>
+    <!-- the lock, the time and the date line -->
+    <path android:fillColor="#FF000000" android:pathData="M206.0,80.1C201.0,80.1 197.0,84.1 197.0,89.1V92.1H195.0V108.1H217.0V92.1H215.0V89.1C215.0,84.1 211.0,80.1 206.0,80.1Z M206.0,83.1C209.3,83.1 212.0,85.8 212.0,89.1V92.1H200.0V89.1C200.0,85.8 202.7,83.1 206.0,83.1Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M171.0,120.1H241.0A3,3 0,0 1 244.0,123.1V134.1A3,3 0,0 1 241.0,137.1H171.0A3,3 0,0 1 168.0,134.1V123.1A3,3 0,0 1 171.0,120.1Z M182.0,146.1H230.0V151.1H182.0Z"/>
+    <!-- full list: the notifications as chips -->
+    <path android:fillColor="#FF000000" android:pathData="M163.0,164.1H249.0A8,8 0,0 1 257.0,172.1V182.1A8,8 0,0 1 249.0,190.1H163.0A8,8 0,0 1 155.0,182.1V172.1A8,8 0,0 1 163.0,164.1Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M163.5,167.1H248.5A5.5,5.5 0,0 1 254.0,172.6V181.6A5.5,5.5 0,0 1 248.5,187.1H163.5A5.5,5.5 0,0 1 158.0,181.6V172.6A5.5,5.5 0,0 1 163.5,167.1Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M168.0,172.1A5,5 0,1 1,168.0,182.1A5,5 0,1 1,168.0,172.1Z M179.0,174.6H241.0V179.6H179.0Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M163.0,198.1H249.0A8,8 0,0 1 257.0,206.1V216.1A8,8 0,0 1 249.0,224.1H163.0A8,8 0,0 1 155.0,216.1V206.1A8,8 0,0 1 163.0,198.1Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M163.5,201.1H248.5A5.5,5.5 0,0 1 254.0,206.6V215.6A5.5,5.5 0,0 1 248.5,221.1H163.5A5.5,5.5 0,0 1 158.0,215.6V206.6A5.5,5.5 0,0 1 163.5,201.1Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M168.0,206.1A5,5 0,1 1,168.0,216.1A5,5 0,1 1,168.0,206.1Z M179.0,208.6H227.0V213.6H179.0Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M163.0,232.1H249.0A8,8 0,0 1 257.0,240.1V250.1A8,8 0,0 1 249.0,258.1H163.0A8,8 0,0 1 155.0,250.1V240.1A8,8 0,0 1 163.0,232.1Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M163.5,235.1H248.5A5.5,5.5 0,0 1 254.0,240.6V249.6A5.5,5.5 0,0 1 248.5,255.1H163.5A5.5,5.5 0,0 1 158.0,249.6V240.6A5.5,5.5 0,0 1 163.5,235.1Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M168.0,240.1A5,5 0,1 1,168.0,250.1A5,5 0,1 1,168.0,240.1Z M179.0,242.6H215.0V247.6H179.0Z"/>
+</vector>

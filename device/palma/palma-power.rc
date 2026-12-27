@@ -1,0 +1,6 @@
+# Palma device layer: services the Palma's vendor lists that cannot run on this system (speed and battery plan step 4,
+# 2026-11-24). vendor.qcc-trd (Qualcomm data stats): SELinux denies init's transition to vendor_qcc_trd, so it exits 127
+# and restarted every 5 s for the life of the system, each crash threshold running flags_health_check. It never ran here
+# and the original Onyx system never starts it. Stopped at its first restart.
+on property:init.svc.vendor.qcc-trd=restarting
+    stop vendor.qcc-trd

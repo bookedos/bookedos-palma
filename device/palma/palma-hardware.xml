@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Boox Palma (BookedOS device layer, 2026-11-20): the stock vendor declares a fingerprint reader the Palma does not
+     have (/vendor/etc/permissions/android.hardware.fingerprint.xml, a virtual HAL behind it), so setup and Settings offered
+     Fingerprint Unlock. Withdrawn here, from /system, without touching the stock vendor. -->
+<config>
+    <unavailable-feature name="android.hardware.fingerprint" />
+</config>

@@ -1,0 +1,123 @@
+--- a/epdbridge.c
++++ b/epdbridge.c
+@@ -315,6 +315,11 @@
+    waits for the settle, and the settle is GC16 (the controls and a still finder in greys). Forgotten when the finder
+    leaves the front. */
+ static int live_box_ok = 0, lb_x = 0, lb_y = 0, lb_w = 0, lb_h = 0; static long live_box_paints = 0;
++/* The finder held still (2026-12-26, "a lot of ghosting in the live view"): the camera stops its frames when the scene is
++   steady, draws the picture once in greys and asks for its box as a flash-clean (ring wave GC16, flag 1). While that waits
++   nothing else paints the box. lb_grey: the glass then holds greys, which A2 cannot drive from, so the first moving frame
++   after it is DU (any grey to black or white) and A2 goes on from there. */
++static int lb_grey = 0; static long live_box_cleans = 0;
+ static int regions = 2;                             /* 1: screencap diff (200 ms), 2: composed framebuffer diff via DRM (~5 ms, default), 0: off */
+ 
+ static int bands = 8;                               /* config bands=N: partial updates as N strips (18 stress rounds, 0 lockups with in-motion updates) */
+@@ -2720,6 +2725,8 @@
+    draws the picture: light_clean=3's two passes. 0: the deep clean, as any other. */
+ static int qreq_reset = 0, cfg_app_reset = 1;
+ /* box_aside: a turn the app announced holds and its own request (any box) is waiting for its frame */
++/* the camera asked for its finder's box (not only the controls beside it, whose box overlaps it by its margin) */
++static int finder_asked(void) { return qreq_l >= 0 && live_box_ok && qreq_l + 24 < lb_x + lb_w && qreq_r > lb_x + 24; }
+ static int app_box_waiting(double t) { int w = cfg_box_aside && qreq_l >= 0 && ering && selfclean_pkg(fg_pkg) && turn_hint_holds(turn_hint_at, t, touch_down_at, TURN_HINT_S); if (w) box_asides++; return w; }
+ /* key ring_picture (2026-10-16 sweep): 1 (default) = a quality request with flag bit 4 carries the app's own picture of
+    the box in APP_DIR/epd_page (a 16-byte header, then RGBA rows): it is painted into the plane at once and the request
+@@ -2984,7 +2991,7 @@
+             qreq_hashed = fb_map != NULL; if (qreq_hashed) qreq_h0 = box_hash(r.x, r.y, x1 - r.x + 1, y1 - r.y + 1); qreq_kicked = 0; qreq_kick_logged = 0; qreq_ready = 0; qreq_steady = 0;
+             qreq_pic = cfg_ring_picture && (r.flags & 16);   /* ring_picture: the app's own picture is in its file */
+             /* the compositor's picture, on its way from now (a whole-page request of a dark reader): the plane may or may not receive this frame (2026-09-30) */
+-            if (!qreq_pic && cfg_dark_ring && !in_keyguard && !own_ui && (unsigned)(x1 - r.x + 1) >= SCREEN_W / 2 && (unsigned)(y1 - r.y + 1) >= SCREEN_H / 2) qcap_start(now());
++            if (!qreq_pic && !(live_mode && live_box_ok) /* the finder: a picture taken now is the last moving frame, not the still one on its way */ && cfg_dark_ring && !in_keyguard && !own_ui && (unsigned)(x1 - r.x + 1) >= SCREEN_W / 2 && (unsigned)(y1 - r.y + 1) >= SCREEN_H / 2) qcap_start(now());
+         }
+         else { if (r.x < qreq_l) qreq_l = r.x; if (r.y < qreq_t) qreq_t = r.y; if (x1 > qreq_r) qreq_r = x1; if (y1 > qreq_b) qreq_b = y1;
+             if (qreq_hashed) qreq_h0 = box_hash(qreq_l, qreq_t, qreq_r - qreq_l + 1, qreq_b - qreq_t + 1);
+@@ -3005,7 +3012,7 @@
+         qreq_at = now();
+     }
+     ering->tail_seen = ering_tail;
+-    if (dc_cap_wanted && !(cfg_ring_picture && qreq_pic && qreq_l >= 0) && cfg_dark_ring && !in_keyguard && !own_ui && __atomic_load_n(&qcap_state, __ATOMIC_ACQUIRE) != 1) qcap_start(now());
++    if (dc_cap_wanted && !(live_mode && live_box_ok) && !(cfg_ring_picture && qreq_pic && qreq_l >= 0) && cfg_dark_ring && !in_keyguard && !own_ui && __atomic_load_n(&qcap_state, __ATOMIC_ACQUIRE) != 1) qcap_start(now());
+     if (any && ering_eager_at == 0) ering_eager_at = now();   /* flushed by the next frame, or the fallback below */
+ }
+ static void ering_eager_tick(double t) {
+@@ -3237,6 +3244,7 @@
+     if (r == 0 && app_tier >= 0) app_tiers[app_tier]++;
+     if (r == 0) {
+         ering_quality_sent++;
++        if (live_mode && live_box_ok && (int)l + 24 < lb_x + lb_w && (int)(l + w) > lb_x + 24) { lb_grey = 1; if (full) live_box_cleans++; }
+         if (full && qreq_scrub) { rc_l = (int)l; rc_t = (int)tp; rc_r = (int)(l + w) - 1; rc_b = (int)(tp + h) - 1; rc_at = t; }
+         if (qreq_hashed) { if (changed) qreq_by_change++; else qreq_by_cap++; }
+         if ((long)w * h >= (long)SCREEN_W * SCREEN_H * 9 / 10) {
+@@ -5053,7 +5061,7 @@
+     owned_apply();   /* a reload rewrote the cfg_* set from the file; pin it again if the notes app is in front */
+     eng_apply_policy();   /* and the engine's bounded values on top, in adaptive/safe only */
+     int cur = fg_mode;
+-    fg_mode = -1;   /* re-evaluate the foreground app against the new table */
++    if (cur != MODE_LIVE) fg_mode = -1;   /* re-evaluate the foreground app against the new table (the camera is live whatever the table says: a save while it was in front left its finder in slow greys until the next app) */
+     apply_mode(cur);
+ }
+ 
+@@ -7055,7 +7063,7 @@
+     stock_sync(0);
+     m = stock_ours_mode(m);   /* our Fast or Auto chosen beside the stock modes */
+     web_mode = (m == MODE_WEB);
+-    live_mode = (m == MODE_LIVE); live_mode_now = live_mode; if (!live_mode) live_box_ok = 0;
++    live_mode = (m == MODE_LIVE); live_mode_now = live_mode; if (!live_mode) live_box_ok = lb_grey = 0;
+     switch (m) {
+     /* Measured 2026-09-06 (scripts/gsi/stress-matrix*.sh): the X waveform (4) locks the
+        controller every time and is never used. A2 in motion + GC16 at rest was clean in
+@@ -11893,7 +11901,8 @@
+                 if (lt && !have) { live_trace_at = t; fprintf(stderr, "epdbridge: live: frame %d at +%.0f ms of the burst, not painted: no changed region\n", burst, (t - burst_t0) * 1000); }
+                 if (pen_down && !have) dbg_noregion++;
+                 if (have && live_mode && live_box_ok && !in_keyguard) {
+-                    if (rx < lb_x + lb_w && rx + rw > lb_x && ry < lb_y + lb_h && ry + rh > lb_y) { rx = lb_x; ry = lb_y; rw = lb_w; rh = lb_h; live_box_paints++; }
++                    if (finder_asked()) { last_live = t; have = 0; }   /* the held picture is on its way as a clean */
++                    else if (rx < lb_x + lb_w && rx + rw > lb_x && ry < lb_y + lb_h && ry + rh > lb_y) { rx = lb_x; ry = lb_y; rw = lb_w; rh = lb_h; live_box_paints++; }
+                     else { last_live = t; have = 0; }   /* only the controls changed: the settle paints them in greys */
+                 }
+                 if (have) {
+@@ -11925,7 +11934,8 @@
+                        apps" came from, plus the flash it then took to clean it. A scroll is the one burst that
+                        needs the fast waveform, and only a finger scrolls. Modes whose quality waveform is itself
+                        two-tone (A2) are left alone. */
+-                    if (booted && wave_two_tone(wave) && !pen_down && !finger_motion(t) && !own_live && !wave_two_tone(wave_small) && !stock_live_now) wave = wave_small;   /* stock: the drag window (fling included) is stock_live's to decide */
++                    int finder_live = live_mode && live_box_ok && !in_keyguard;   /* the finder moves with no finger on the glass: never swapped for the settle waveform (test systems 34 and 35 painted it in GC16, about 2 a second, each frame fading over the last) */
++                    if (booted && wave_two_tone(wave) && !pen_down && !finger_motion(t) && !own_live && !wave_two_tone(wave_small) && !stock_live_now && !finder_live) wave = wave_small;   /* stock: the drag window (fling included) is stock_live's to decide */
+                     /* A transition with no finger on the glass (the app drawer sliding up, an activity
+                        opening, a fling coming to rest) used to be painted mid-way and again at rest: the
+                        animation assist goes live after 10 frames, and each mid-way paint of a wide
+@@ -11956,7 +11966,9 @@
+                     else {
+                     pen_pump();   /* refresh() enters the driver; drain first so nothing waits behind it */
+                     if (cfg_cut_live > 0 && list_motion && wave == WAVE_A2_REAL && !pen_down) { cut_set(cfg_cut_live); cut_restore_at = now() + 0.3; cut_live_send = 1; }   /* cut_live: see its declaration */
++                    if (finder_live && lb_grey) wave = WAVE_A2;   /* from greys: DU once */
+                     int lrc = refresh(wave, 0); cut_live_send = 0;
++                    if (finder_live && lrc == 0) lb_grey = 0;
+                     if (lt) { live_trace_at = t; fprintf(stderr, "epdbridge: live: frame %d at +%.0f ms of the burst, painted wave %d rect %u,%u %ux%u rc %d\n", burst, (t - burst_t0) * 1000, wave, rx, ry, rw, rh, lrc); }
+                     if (lrc == 0) { last_live = t; pending = 0;
+                         /* How much of a stroke actually reaches the panel. Inferring this from
+@@ -12434,7 +12446,7 @@
+         /* early_cap: the cross-check's capture started while the settle pause runs (see the key) */
+         int early_want = (!pending && (!plane_trusted() || t - sc_check_last > cfg_sc_trust_s)) || (!plane_trusted() && sys_dark_on() && !own_ui && plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 60))
+             || (cfg_light_sys && !night_theme_now() && !own_ui && light_scope_now(t) && light_big(rw, rh, SCREEN_W, SCREEN_H));   /* the settle will need a picture: the cross-check, the dark paint-in, the light clean's */
+-        if (cfg_early_cap && dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && !in_keyguard && !t_down && !pen_down && early_want && qreq_l < 0
++        if (cfg_early_cap && !(live_mode && live_box_ok) && dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && !in_keyguard && !t_down && !pen_down && early_want && qreq_l < 0
+             && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !screen_off && !sleeping && t - last_frame >= 0.05 && t - last_frame <= settle_ms / 1000.0
+             && early_cap_frame < last_frame && __atomic_load_n(&qcap_state, __ATOMIC_ACQUIRE) != 1 && (own_ui || t - sc_check_last > 1.0)
+             && !(cfg_phantom_skip && phantom_settle(burst, last_sent, burst_t0, last_frame, t_last_ev, key_last_at, pen_last_ev, t_down, pen_down, last_sent_fb, fb_mapped_id))
+@@ -12466,6 +12478,7 @@
+         /* stock: HD and Regal stay in Speed until the drag window ends (1 s after the last changed frame, as 4.3.1), so no
+            quality settle and no tap clean inside it, gap or not (R7.7) */
+         if (stock_in_drag && stock_active() && stock_window_open(t)) sg_quiet = 0;   /* never_settles too: the window is bounded (3 s after the lift) */
++        if (live_mode && live_box_ok && !in_keyguard && (lb_grey || t - last_frame < 0.4)) sg_quiet = 0;   /* the finder held still is painted already (the camera asks for its controls itself); still moving: no grey settle between two of its frames (settle_ms is 100, a camera frame can take that long) */
+         if (finish_scroll && !never_settles) sg_quiet = finish_ready && sg_quiet;
+         if (kg_clean_at > 0 && t >= kg_clean_at) {   /* kg_clean: see its declaration */
+             if (!in_keyguard || screen_off || sleeping || night_theme_now()) kg_clean_at = 0;
+@@ -12520,7 +12533,7 @@
+             /* The reader owns its page: while its own request for the page is waiting (for the previous drive's gate), the
+                generic settle must not paint the frame first (trace 0717: the settle's GC16 partial beat the reader's
+                dark-mode update by 0.4 s on 7 of 12 turns and the page was painted twice). The detector still advances. */
+-            if (qreq_l >= 0 && ering && ((long)(qreq_r - qreq_l + 1) * (qreq_b - qreq_t + 1) >= (long)SCREEN_W * SCREEN_H * 9 / 10 || app_box_waiting(t))) {   /* keyed on the attached ring, not owned_pkgs (that list is the notes app only) */
++            if (qreq_l >= 0 && ering && ((long)(qreq_r - qreq_l + 1) * (qreq_b - qreq_t + 1) >= (long)SCREEN_W * SCREEN_H * 9 / 10 || app_box_waiting(t) || (live_mode && live_box_ok && finder_asked()))) {   /* keyed on the attached ring, not owned_pkgs (that list is the notes app only) */
+                 if (regions) detect_merge(); pending = 0; ring_defers++; if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: settle stands aside: the app's own %s update is waiting\n", (long)(qreq_r - qreq_l + 1) * (qreq_b - qreq_t + 1) >= (long)SCREEN_W * SCREEN_H * 9 / 10 ? "page" : "turned box's");
+             }
+             else if (finish_ready && !recheck_only) {

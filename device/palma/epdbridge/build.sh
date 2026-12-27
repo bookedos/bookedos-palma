@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# The Palma's display daemon: the shared source frozen at one commit, plus only the patches in patches/, in name order.
+# Nothing else from the shared source reaches the Palma. Base since 2026-12-26: shared commit 5e4e01d (all of its display
+# work up to then); before it a6f27cc (test systems 31 to 33).
+#   01 buttons (left and power), ring boxes turned to the landscape panel, the camera finder's live box and dither option
+#   02 the Palma stays on our own refreshes (the stock 4.3.1 profile is another kernel's), no 0x700a, palma_y1 (off)
+#   03 the camera finder in fast A2 while it moves, one clean when the camera holds still (01 had left it in slow greys)
+#   device/palma/epdbridge/build.sh            -> downloads/epdbridge-palma/epdbridge.<sha12>
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
+SHARED="${BOOKEDOS_SHARED:-$ROOT/downloads/shared}"; BASE_COMMIT="${BOOKEDOS_BASE:-5e4e01d}"   # docs/BUILD.md
+W="$ROOT/downloads/epdbridge-palma"; mkdir -p "$W"
+for f in epdbridge.c engine.h coord.h charge_glyphs.h; do git -C "$SHARED" show "$BASE_COMMIT:tools/epdbridge/cleanbuild/$f" > "$W/$f"; done
+if [ "${1:-}" != "--base" ]; then
+    for p in "$HERE"/patches/*.patch; do patch -s -p1 -d "$W" < "$p"; echo "applied $(basename "$p")"; done
+fi
+export PATH=/opt/homebrew/bin:$PATH
+docker run --rm -v "$W":/w -w /w boox-bridge-builder:1 gcc -O3 -Wall -static-pie -I/usr/include/libdrm -o epdbridge.out epdbridge.c -lpthread 2>&1 | grep -E " error|error:" || true
+H=$(shasum -a 256 "$W/epdbridge.out" | cut -c1-12)
+mv "$W/epdbridge.out" "$W/epdbridge.$H"; echo "$W/epdbridge.$H"
