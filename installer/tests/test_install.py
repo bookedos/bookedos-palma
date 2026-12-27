@@ -287,9 +287,8 @@ class Install(Bench):
         def program(self_, *a):
             r = real(self_, *a)
             if self_.nw == 3 and len(self_.p.writes) == 3:
-                import os
                 import signal
-                os.kill(os.getpid(), signal.SIGINT)        # held until the write's answer is in
+                signal.raise_signal(signal.SIGINT)         # held until the write's answer is in; os.kill ends a Windows process
             return r
         simdev.PretendSession._program_raw = program
         self.addCleanup(setattr, simdev.PretendSession, "_program_raw", real)

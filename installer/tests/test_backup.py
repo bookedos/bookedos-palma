@@ -15,6 +15,7 @@ class BackUp(Bench):
         self.addCleanup(r.close)
         for lun, d in enumerate(self.p.disks):
             self.assertEqual(r.read(lun, 0, d.size), d.read(0, d.size))
+        r.close()                                            # Windows does not delete a folder with an open file in it
 
     def test_every_byte_with_and_without_the_checksum(self):
         for how in ("right", "none", "wrong", "area 0"):
