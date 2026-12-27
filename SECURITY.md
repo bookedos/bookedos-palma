@@ -22,4 +22,6 @@ There is no release for the Boox Palma yet. Fixes go into this repository.
   computer can put other software on it. What is on it stays encrypted with its screen lock.
 - **The installer** writes only an image that matches its own list of SHA-256 hashes, and reads every byte back. The list
   is not signed yet: it protects against a damaged download, not against a changed one. Take the kit only from this project.
+- **The BookedOS apps** are signed with the project's own release key, certificate SHA-256
+  `a0536f3d72da58c7d8469d36e6d44031816ca83477e869cb1f3349a8258acda3`. The apps that come from LineageOS keep its signatures.
 - **Backups are not encrypted beyond what the Palma does itself.** A backup folder holds the whole device. Keep it private.

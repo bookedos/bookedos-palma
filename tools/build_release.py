@@ -8,7 +8,8 @@ Build the BookedOS image other people's Palmas get, and pack the installer's ima
 The test systems (build_test_system.sh) trust this computer over USB: the base recipe bakes its debugging key into
 /system/product/etc/security/adb_keys, opens Qualcomm's diagnostic port and leaves rooted debugging on. A layer image of
 a test system is therefore NEVER the source of a kit (found 2026-12-26: test system 37's "plain" image held the key). This
-runs the same recipe with its release switches, then the Palma layer, the policy check, and a search of the finished
+runs the same recipe with its release switches, then the Palma layer, the release key on every app of ours (sign_apps.py),
+the policy check, and a search of the finished
 image for this computer's key, its folders, the unit's serial and any private address; anything found stops it.
 
 Out, in downloads/release/palma1-bookedos-VERSION/: system.img, super/ (super.img, vbmeta_b, manifest), payload/ (what the
@@ -30,6 +31,11 @@ def run(log, *cmd):
 
 def layer():
     s = importlib.util.spec_from_file_location("layer", f"{ROOT}/tools/palma_device_layer.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+    return m
+
+
+def signing():
+    s = importlib.util.spec_from_file_location("signing", f"{ROOT}/tools/sign_apps.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
     return m
 
 
@@ -107,7 +113,7 @@ def clean(img):
         if m.find(b"_ONYX\0") >= 0 or m.find(b"VD1400-G_ONYX") >= 0:
             bad.append("the other panel's e-ink table")
     n_files, n, found = inside(img, list(needles.values()))
-    bad += found
+    bad += found + signing().problems(img)
     if n_files < 3000 or n < 30000:
         bad.append(f"only {n_files} files and {n} pieces could be looked into")
     if n := layer().wipe_free(img, write=False):
@@ -139,6 +145,7 @@ def main(version, build):
     img = f"{out}/system.img"
     run(f"{out}/layer.log", f"{ROOT}/tools/palma_device_layer.py", raw, img)
     os.unlink(raw)
+    run(f"{out}/sign.log", f"{ROOT}/tools/sign_apps.py", img)                # before the search: the image is final from here
     run(f"{out}/policy.log", f"{ROOT}/tools/palma_policy_check.py", img)
     bad = clean(img)
     if bad:

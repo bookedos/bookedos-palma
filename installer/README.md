@@ -4,7 +4,8 @@ One folder that checks a Boox Palma, backs up everything on it, installs BookedO
 back. It is for the first Boox Palma only, not the Palma 2 and not any other model: anything else is refused before
 a single write.
 
-**State, 2026-12-26: Check, Back up, Install and Restore have each been done on one real Palma. Unlock never has.** What has
+**State, 2026-12-27: Check, Back up, Install and Restore have each been done on one real Palma, Install with this
+very image. Unlock never has.** What has
 not been tried on a real one is listed under "Not proven yet".
 
 ## What it erases
@@ -123,7 +124,6 @@ To look around without a Palma, add `--dry-run`: the same menu with a pretend on
 
 - Unlocking a locked Palma. The one Palma all of this was done on was already unlocked.
 - Any Palma other than that one.
-- This very image. The one installed so far is the same build with the developer's own debugging access added.
 - Carrying on after the cable was pulled in the middle of a write.
 - Getting into EDL mode when the Palma does not start.
 - Windows and Linux.

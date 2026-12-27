@@ -50,7 +50,8 @@ How it is made, so the steps can be read and checked:
 1. `tools/assemble_ginkgo.py` puts together the base from a LineageOS 24 build for a phone with the same class of
    processor (the Palma's is ARMv8.0, so builds for newer phones do not run on it).
 2. `tools/build_release.py VERSION BUILD` runs the shared recipe on that base with the Palma's additions
-   (`tools/palma_recipe.py`), adds the Palma's own files (`tools/palma_device_layer.py`), checks the security policy
+   (`tools/palma_recipe.py`), adds the Palma's own files (`tools/palma_device_layer.py`), signs every BookedOS app with the
+   release key (`tools/sign_apps.py`), checks the security policy
    against the Palma's, and packs the image folder the installer takes.
 
 These steps do not run for you yet. They need, and this repository does not have:
@@ -59,6 +60,8 @@ These steps do not run for you yet. They need, and this repository does not have
 - the base recipe's other inputs: the packed apps and overlays, each pinned to the exact file that was tested, so an app
   you build yourself does not match its pin
 - code the Palma compiled on its own first start, kept so that later first starts are shorter
+- the release key the apps are signed with, which stays private: with a key of your own, change `CERT` in that tool, and
+  know that Android will not put your build of an app over ours
 - the container for the Android tools (`boox-tools:1`), the tethering builder, and the list of private words the finished
   image is searched for
 
