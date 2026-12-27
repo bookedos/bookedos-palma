@@ -50,4 +50,14 @@ class FinderDitherTest {
         val p = d.toSensor(412.0, 0.0, 1280, 960, 90)
         assertEquals(0.0, p.x, 0.02); assertEquals(0.5, p.y, 0.02)
     }
+
+    @Test fun movingGreysKeepShadesHoldAgainstNoiseAndLeaveNothingBehind() {
+        val d = FinderDither(4, 4); d.grey = true; d.moving = true; val out = ByteArray(16)
+        fun ink(v: Int): Int { d.render(ByteArray(16) { v.toByte() }, 4, 1, 0, 0, 4, 4, 0, out); return out[0].toInt() and 0xFF }
+        assertEquals(0, ink(240)); assertEquals(255, ink(5))          // light grey is paper, near black is ink
+        val mid = ink(120); assertTrue(mid in 90..170)                 // a shade, not black or white
+        assertEquals(mid, ink(123)); assertEquals(mid, ink(117))       // sensor noise changes nothing
+        assertTrue(ink(150) < mid - FinderDither.GREY_BAND)            // a real change does
+        assertEquals(255, ink(0)); assertEquals(0, ink(255))
+    }
 }

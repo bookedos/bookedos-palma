@@ -13,7 +13,8 @@ wish.
 
 ## Supported releases
 
-There is no release for the Boox Palma yet. Fixes go into this repository.
+The newest release on the [releases page](https://github.com/bookedos/bookedos-palma/releases). It is a test release. Fixes
+go into the next one.
 
 ## How it stands today
 

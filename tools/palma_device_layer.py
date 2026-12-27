@@ -37,8 +37,8 @@ LAYER = [  # (source in device/palma, path in the image, file whose mode/owner/l
 # Apps added in a folder of their own (2026-11-29, the camera plan M4): (local file, folder, file in it, folder whose mode,
 # owner and label the new folder takes, file whose mode/owner/label the APK takes, sha256 prefix)
 APPS = [
-    ("downloads/palma-inputs/BookedCamera.apk.6880b9a62b13", "/system/product/app/BookedCamera", "BookedCamera.apk",
-     "/system/product/app/BookedCalculator", "/system/product/app/BookedCalculator/BookedCalculator.apk", "6880b9a62b13"),
+    ("downloads/palma-inputs/BookedCamera.apk.f48752e05bb3", "/system/product/app/BookedCamera", "BookedCamera.apk",
+     "/system/product/app/BookedCalculator", "/system/product/app/BookedCalculator/BookedCalculator.apk", "f48752e05bb3"),
 ]
 # Files that REPLACE the recipe's (2026-11-20): the Palma's own builds of the three overlays that carry device pictures
 # (tools/palma_overlays.sh: the Go 7's sources plus a Palma picture layer); each keeps the original's mode, owner and label,
@@ -46,7 +46,7 @@ APPS = [
 REPLACE = [  # (local file, path in the image, sha256 prefix)
     ("downloads/palma-overlays/BooxOsSettingsOverlay.apk", "/system/system_ext/overlay/BooxOsSettingsOverlay.apk", "2a0c48e0b44ce59b"),   # 2026-11-23: setup's Wi-Fi footer white (was 2bdbdd27f8e18f6a)
     ("downloads/palma-overlays/BooxOsLineageSetupWizardOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSetupWizardOverlay.apk", "ae6c6e9ca00eb26e"),
-    ("downloads/palma-overlays/BooxOsLineageSystemUiOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSystemUiOverlay.apk", "d466153918922d39"),
+    ("downloads/palma-overlays/BooxOsLineageSystemUiOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSystemUiOverlay.apk", "91f4405948de49dc"),
     # setup's welcome page at the Palma's size (2026-11-21: the rolling wordmark; device/palma/welcome, built by
     # tools/palma_welcome.sh). Since 2026-11-22 the recipe carries the Go 7's (same package, static in its overlay config).
     ("downloads/palma-overlays/BooxOsLineageSetupWizardWelcome.apk", "/system/system_ext/overlay/BooxOsLineageSetupWizardWelcome.apk", "31401084ca21db99"),
@@ -165,10 +165,10 @@ EDITS = [
     # 2026-12-26: the image says what it is (the shared recipe writes its own model); a Palma updater reads this later
     ("/system/etc/bookedos/version.json", lambda t: edit_once('"device": "Go7"', '"device": "Palma"')(edit_once('"device_id": "go7"', '"device_id": "palma1"')(
         edit_once('"channel_family": "go7-lineage"', '"channel_family": "palma1-lineage"')(t)))),
-    # 2026-12-26: the Palma's own display defaults: scrolling with the 1-bit dither flag and the Regal finish are another
-    # panel's (this one takes waveforms 1, 2 and 4 with no flags), and so are the stock profile's per-class defaults
+    # 2026-12-26: the Palma's own display defaults: our scrolling with the 1-bit dither flag and the Regal finish are another
+    # panel's. 2026-12-27: every app starts in our Auto; Boox's Regal, HD and Speed are choices beside it
     ("/system/etc/booxos/epd.conf.default", lambda t: re.sub(r"# 2026-12-02, the 4\.3\.1 kernel, chosen by eye.*?scroll_finish_cap=0\n", "", edit_once("live=-1\n", "live=0\n")(
-        edit_once("idle_clean_s=1\n", "idle_clean_s=3\n")(edit_once("stock_system=regal\nstock_other=regal\n", "refresh_profile=experimental\n")(t))), flags=re.S)),
+        edit_once("idle_clean_s=1\n", "idle_clean_s=3\n")(edit_once("stock_system=regal\nstock_other=regal\n", "stock_system=auto\nstock_other=auto\n")(t))), flags=re.S)),
     # the welcome overlay's static line is in the recipe's overlay config since 2026-11-22
     ("/system/bin/booxboot.sh", lambda t: edit_once('$RP -n ro.product.model "Boox Go 7"', '$RP -n ro.product.model "Boox Palma"')(
         edit_once('BookedOS/Go7/', 'BookedOS/Palma/')(t))),    # 2026-11-20 (asked for): Android's "Viewing full screen" notice, shown each time an app

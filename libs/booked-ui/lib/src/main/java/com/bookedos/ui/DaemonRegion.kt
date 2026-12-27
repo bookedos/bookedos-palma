@@ -92,10 +92,10 @@ class DaemonRegion(private val activity: Activity, private val inFront: () -> Bo
      * fast waveform and everything else in greys. Exact bounds, no padding. Sent again on resume and every few seconds by
      * the caller, since the daemon forgets it when the screen leaves the front or the daemon restarts.
      */
-    fun liveBox(v: View) {
+    fun liveBox(v: View, say: Int = 0) {
         if (!active || !onGlass(v) || v.width == 0) return
         val xy = IntArray(2); v.getLocationOnScreen(xy)
-        request(Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height), FLAG_LIVE_BOX)
+        request(Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height), FLAG_LIVE_BOX or say)
     }
 
     /**
@@ -152,6 +152,9 @@ class DaemonRegion(private val activity: Activity, private val inFront: () -> Bo
         const val WAVE_GC16 = 2
         const val PAD = 12
         const val FLAG_LIVE_BOX = 128
+        /** With the live box: it is about to move; it holds a still picture, not to be painted as a live frame. */
+        const val LIVE_MOVES = 1
+        const val LIVE_STILL = 2
         const val FLAG_CLEAN = 1
 
         // struct ering { u32 magic, version; volatile u32 head; u32 tail_seen;

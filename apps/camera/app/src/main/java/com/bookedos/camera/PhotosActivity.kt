@@ -258,6 +258,9 @@ class PhotosActivity : Activity() {
     @Deprecated("Back")
     override fun onBackPressed() { if (!host.onBack()) @Suppress("DEPRECATION") super.onBackPressed() }
 
+    /** Turned: the same photo, fitted to the new shape. */
+    override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); zoom = null; picture.post { if (!isDestroyed) show() } }
+
     override fun onDestroy() { super.onDestroy(); picture.setImageDrawable(null); shown?.recycle(); shown = null }
 
     companion object {

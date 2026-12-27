@@ -19,12 +19,16 @@ import kotlin.math.roundToInt
 class FinderDither(val outW: Int, val outH: Int, private val band: Int = 5) {   // 10 until 2026-12-26: a moving edge left pixels of the last frame behind
     /** Greys instead of the ordered dither, for a daemon that sends the finder in the panel's own dithering (2026-12-02). */
     @Volatile var grey = false
+    /** The greys of a moving finder: the contrast a video gets (light grey is paper), and the deadband against sensor noise. */
+    @Volatile var moving = false
     /** Test: every pixel read this many source bytes further on, round the end (a pan without moving the camera). */
     @Volatile var shift = 0; private set
     fun slide(to: Int, n: Int) { shift = to; slid = if (to == 0) IntArray(0) else IntArray(map.size) { (map[it] + to) % n } }
     private var map = IntArray(0)
     private var key = ""
     private val prev = ByteArray(outW * outH)
+    private val shown = IntArray(outW * outH)
+    private val lively = IntArray(256) { v -> (1.25 * 255 * (v / 255.0).pow(0.85) - 38.75).roundToInt().coerceIn(0, 255) }   // slope 1.25, white from 235: the daemon's look for pictures
     private val thr = IntArray(outW * outH)
     private val tone = IntArray(256) { v -> (255 * (v / 255.0).pow(0.85)).roundToInt() }   // a little lift in the shadows
 
@@ -54,7 +58,13 @@ class FinderDither(val outW: Int, val outH: Int, private val band: Int = 5) {   
         ready(rowStride, pixelStride, cropL, cropT, cropW, cropH, rotation)
         val m = if (shift != 0 && slid.size == map.size) slid else map; val t = thr; val p = prev; val tn = tone; val bnd = band
         if (grey) {   // the panel dithers (the Palma's video path, flag 0x2000): hand it the tone as ink, 0 paper .. 255 black
-            for (i in 0 until outW * outH) out[i] = (255 - tn[y[m[i]].toInt() and 0xFF]).toByte()
+            if (!moving) { for (i in 0 until outW * outH) out[i] = (255 - tn[y[m[i]].toInt() and 0xFF]).toByte(); return }
+            val s = shown; val lv = lively
+            for (i in 0 until outW * outH) {
+                val v = lv[y[m[i]].toInt() and 0xFF]; val d = v - s[i]
+                if (d > GREY_BAND || d < -GREY_BAND || v == 0 || v == 255) s[i] = v
+                out[i] = (255 - s[i]).toByte()
+            }
             return
         }
         for (i in 0 until outW * outH) {
@@ -65,6 +75,8 @@ class FinderDither(val outW: Int, val outH: Int, private val band: Int = 5) {   
             p[i] = ink; out[i] = ink
         }
     }
+
+    companion object { const val GREY_BAND = 8 }
 
     private fun build(rowStride: Int, pixelStride: Int, cropL: Int, cropT: Int, cropW: Int, cropH: Int, rotation: Int) {
         // the upright picture's size

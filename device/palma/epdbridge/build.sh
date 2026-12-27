@@ -4,8 +4,11 @@
 # Nothing else from the shared source reaches the Palma. Base since 2026-12-26: shared commit 5e4e01d (all of its display
 # work up to then); before it a6f27cc (test systems 31 to 33).
 #   01 buttons (left and power), ring boxes turned to the landscape panel, the camera finder's live box and dither option
-#   02 the Palma stays on our own refreshes (the stock 4.3.1 profile is another kernel's), no 0x700a, palma_y1 (off)
+#   02 no 0x700a on the Palma, key palma_y1 (off)
 #   03 the camera finder in fast A2 while it moves, one clean when the camera holds still (01 had left it in slow greys)
+#   04 Boox 4.2's own Regal, HD and Speed with its scrolling refresh, beside our own choices; Auto and Fast paint a scroll
+#      the same way (docs/research/STOCK-REFRESH.md)
+#   test/run.sh checks the plain rules of the source this leaves in downloads/epdbridge-palma
 #   device/palma/epdbridge/build.sh            -> downloads/epdbridge-palma/epdbridge.<sha12>
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"

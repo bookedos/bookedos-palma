@@ -1,0 +1,68 @@
+# The released installer, started the way a person starts it, on clean computers of every system it supports: downloaded
+# from the release, checked, unpacked, its start file run against a pretend Palma. No device.
+name: Kit start-up
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release, for example v1.0.1
+        required: true
+      sha256:
+        description: The zip's SHA-256
+        required: true
+permissions:
+  contents: write    # a draft release is only visible with it; nothing is written
+jobs:
+  start:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*-installer.zip' -O kit.zip
+      - name: Check, unpack, start, quit
+        shell: python
+        env:
+          KIT_SHA256: ${{ inputs.sha256 }}
+        run: |
+          import hashlib, os, subprocess, sys, zipfile
+          from pathlib import Path
+          h = hashlib.sha256()
+          with open("kit.zip", "rb") as f:
+              for block in iter(lambda: f.read(1 << 20), b""):
+                  h.update(block)
+          if h.hexdigest() != os.environ["KIT_SHA256"].strip().lower():
+              sys.exit(f"the download's SHA-256 is {h.hexdigest()}")
+          with zipfile.ZipFile("kit.zip") as z:
+              z.extractall("kit")
+              if os.name != "nt":                      # zipfile drops the executable bits the zip records
+                  for i in z.infolist():
+                      if i.external_attr >> 16:
+                          os.chmod(Path("kit") / i.filename, i.external_attr >> 16)
+          top = next(p for p in Path("kit").iterdir() if p.is_dir())
+          if os.name == "nt":
+              cmd = ["cmd", "/c", str(top / "Start on Windows.bat"), "--dry-run"]
+          elif sys.platform == "darwin":
+              cmd = [str(top / "Start on Mac.command"), "--dry-run"]
+          else:
+              cmd = ["sh", str(top / "start-on-linux.sh"), "--dry-run"]
+          r = subprocess.run(cmd, input="1\n6\nn\n\n", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
+          out = r.stdout + r.stderr
+          print(out[-6000:])
+          if r.returncode:
+              sys.exit(f"the kit ended with exit code {r.returncode}")
+          for need in ("Check the Palma", "bootloader unlocked", "Restart the Palma now?"):
+              if need not in out:
+                  sys.exit(f"the kit did not get as far as: {need}")
+          if "Traceback" in out:
+              sys.exit("the kit printed a traceback")

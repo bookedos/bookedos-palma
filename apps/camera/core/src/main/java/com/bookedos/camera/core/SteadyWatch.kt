@@ -45,7 +45,7 @@ class SteadyWatch {
     }
 
     companion object {
-        const val STEADY_MS = 350L
+        const val STEADY_MS = 1000L
         /** Mean change of a cell over the scene's contrast: under [ENTER] is a hand holding still, over [LEAVE] a new view. */
         const val ENTER = 0.07f
         const val LEAVE = 0.16f

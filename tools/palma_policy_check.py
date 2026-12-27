@@ -16,6 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEBUGFS = "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"
 VENDOR = f"{ROOT}/backups/palma-whole-2026-11-19/parts-4.2/vendor_b.img"
 WORK = f"{ROOT}/downloads/selp-check"           # under /Volumes: the container (colima) can mount it
+NETWORK_RULE = "(allow network_stack fs_bpf (file (read getattr)))"
 SYS = {"plat_sepolicy.cil": "/system/etc/selinux/plat_sepolicy.cil",
        "mapping30.0.cil": "/system/etc/selinux/mapping/30.0.cil",
        "mapping30.0.compat.cil": "/system/etc/selinux/mapping/30.0.compat.cil",
@@ -49,6 +50,8 @@ def main():
         sys.exit(__doc__)
     shutil.rmtree(WORK, ignore_errors=True)
     pull(sys.argv[1], SYS, f"{WORK}/g")
+    if NETWORK_RULE not in open(f"{WORK}/g/plat_sepolicy.cil").read():   # without it Android restarts after Wi-Fi comes up (2026-12-27)
+        sys.exit("POLICY LACKS " + NETWORK_RULE + " (tools/palma_recipe.py step 4)")
     pull(VENDOR, VEN, f"{WORK}/v")
     for b in ("bin/secilc", "bin/bootstrap/linker64"):
         os.chmod(f"{WORK}/g/{b}", 0o755)

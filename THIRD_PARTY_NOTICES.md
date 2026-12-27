@@ -10,8 +10,8 @@ tool, and in Settings > About BookedOS Device > Legal information for the system
   Settings > About BookedOS Device > Legal information).
 - **Jelly**, LineageOS's browser: Apache License 2.0. Changed here: page-by-page scrolling for e-ink
   (`tools/palma_jelly.py`).
-- **resetprop**, from Magisk (https://github.com/topjohnwu/Magisk), as LineageOS-based builds carry it: GNU GPL v3. Its
-  source is published with each image release; there is none for the Palma yet.
+- **resetprop**, from Magisk (https://github.com/topjohnwu/Magisk), as LineageOS-based builds carry it: GNU GPL v3,
+  unchanged. Its source: https://github.com/topjohnwu/Magisk (native/src/core/resetprop).
 - **The first page of setup** (`device/palma/welcome`): its layout is LineageOS's, changed: Apache License 2.0.
 - **musl libc** (in the statically built display engine): MIT.
 

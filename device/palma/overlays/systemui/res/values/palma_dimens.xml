@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <!-- The clock stood 8dp from the edge (4dp here, 4dp of its own), up against the Palma's rounded corner: Android has no
+         corner radius for this screen, so it leaves no room for one. 16dp in all, the margin our apps' text has (2026-12-27). -->
+    <dimen name="status_bar_padding_start">12dp</dimen>
+</resources>

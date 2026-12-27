@@ -86,7 +86,8 @@ class CameraEngine(private val ctx: Context, private val listener: Listener) {
             val jpegs = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() + map?.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
             stillSize = jpegs.filter { it.width * 3 == it.height * 4 }.maxByOrNull { it.width * it.height } ?: jpegs.maxByOrNull { it.width * it.height } ?: stillSize
             val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
-            fps = ranges.firstOrNull { it.lower == 15 && it.upper == 15 } ?: ranges.firstOrNull { it.upper <= 15 } ?: ranges.firstOrNull() ?: fps
+            // up to 30 in good light, down to 10 in the dark, so a dim page is not underexposed (2026-12-27; 15 and no more before)
+            fps = ranges.filter { it.upper == 30 }.minByOrNull { it.lower } ?: ranges.maxByOrNull { it.upper } ?: fps
             openingGen = g
             manager.openCamera(id, exec, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) {

@@ -15,12 +15,10 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="false">
-        <!-- Portrait only: the finder box and the controls are laid out for the panel's own shape. -->
         <activity
             android:name=".CameraActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:screenOrientation="portrait"
             android:configChanges="keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|orientation|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -30,17 +28,17 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <!-- Photos: the camera's pictures; also the system's picture viewer, which it otherwise lacks -->
-        <activity android:name=".PhotosActivity" android:exported="true" android:label="Photos" android:screenOrientation="portrait">
+        <activity android:name=".PhotosActivity" android:exported="true" android:label="Photos" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" android:mimeType="image/*" />
             </intent-filter>
         </activity>
-        <activity android:name=".CameraSettingsActivity" android:label="Camera settings" android:screenOrientation="portrait" android:exported="false" />
-        <activity android:name=".scan.PageActivity" android:screenOrientation="portrait" android:exported="false" />
-        <activity android:name=".scan.ScanActivity" android:screenOrientation="portrait" android:exported="false" />
-        <activity android:name=".scan.TextActivity" android:screenOrientation="portrait" android:exported="false" />
+        <activity android:name=".CameraSettingsActivity" android:label="Camera settings" android:exported="false" />
+        <activity android:name=".scan.PageActivity" android:exported="false" />
+        <activity android:name=".scan.ScanActivity" android:exported="false" />
+        <activity android:name=".scan.TextActivity" android:exported="false" />
         <!-- the scan bench (test pages only): only a caller holding DUMP (adb's shell) can start it, no app can -->
         <activity android:name=".scan.BenchActivity" android:exported="true" android:permission="android.permission.DUMP" />
     </application>

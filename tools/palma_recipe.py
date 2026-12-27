@@ -44,7 +44,14 @@ ADDITIONS = [
     #    The Palma's vendor (30.0) has no such type, so secilc fails ("Failed to resolve allow statement") and
     #    first-stage init reboots to the bootloader: the first ginkgo DSU boot, 2026-11-19. Without the rule the
     #    split policy compiles with the Palma's vendor policy, -c 30 and 31 (tools/palma_policy_check.py).
-    ('    "(allow su ebc_device (chr_file (open read write ioctl getattr)))",\n', ''),
+    #    (2026-12-27) And the network service may read the plainly labelled bpf maps. This kernel gives everything under
+    #    /sys/fs/bpf the one label fs_bpf; Android 17 expects net_shared, tethering and netd_shared to have their own and
+    #    allows the network service only those, while netd and system_server may use fs_bpf too. Refused, it died with
+    #    "EACCES map_netd_configuration_map" some seconds after Wi-Fi came up, and Android restarted with it ("Lost network
+    #    stack", at most once in 6 hours, seen on test system 41 as a restart while the refresh modes were being changed).
+    #    Read only, which is all that path asks for: writing would also turn on the hotspot's bpf offload, never tried here.
+    ('    "(allow su ebc_device (chr_file (open read write ioctl getattr)))",\n',
+     '    "(allow network_stack fs_bpf (file (read getattr)))",\n'),
     # 5. The Palma HAS a camera (REQUIREMENTS: the camera must work; plan P4.2: Aperture kept). The Go 7 recipe drops
     #    LineageOS's camera app and the extensions proxy; the Palma keeps both. The vendor's own Snapcam cannot build a
     #    session on Android 17 (it reflects on a removed hidden method: "createCameraSessionWithSessionConfiguration
@@ -60,19 +67,42 @@ ADDITIONS = [
     #    release work) stay as they are. Drop this addition once the shared recipe pins builds that include it.
     #    Test system 33 (2026-12-02): the left button and power button slots (daemon = test system 31's plus only that change) on the Buttons page (E-Ink Settings 0.1.6).
     ('        bridge_bin, settings_apk = f"{CP4A_INPUTS}/epdbridge", f"{CP4A_INPUTS}/EpdSettings.apk"',
-     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.3b59988d6d58", '
-     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.843aef45638b"'),
+     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.f2a8903abdcc", '
+     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.33b509f22aae"'),
     # 8. (2026-12-26) Weather 1.1.8 and Feeds 0.1.2: the shared apps with the Palma's narrow-screen fixes (device/palma/apps)
     ('(f"{BASE}/apps/weather/dist/bookedweather-1.1.7.apk", "BookedWeather", "1c2047bd40a6")',
      f'("{ROOT}/downloads/palma-inputs/weather.apk.d4bb81161b39", "BookedWeather", "d4bb81161b39")'),
     ('(f"{BASE}/apps/feeds/dist/bookedfeeds-0.1.1.apk", "BookedFeeds", "5d9621499c81")',
      f'("{ROOT}/downloads/palma-inputs/feeds.apk.f13899bdcbb1", "BookedFeeds", "f13899bdcbb1")'),
+    # 9. (2026-12-27) the contrast of the stock refresh modes: see palma_colour_matrix
+    ('    patch_cgroup2_mount(img, cmds, work)\n',
+     '    patch_cgroup2_mount(img, cmds, work)\n    palma_colour_matrix(img, cmds, work, debugfs, put)\n'),
 ]
 # pins of the Palma inputs above (sha256, first 16): checked before the recipe runs
 PINS = {f"{ROOT}/downloads/palma-base/modules2/boox-tethering-ginkgo.capex": "d69e5c742045a4af",
         f"{ROOT}/downloads/palma-base/inputs/Jelly.apk": "9564d5b07d30",
-        f"{ROOT}/downloads/palma-inputs/epdbridge.3b59988d6d58": "3b59988d6d58",
-        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.843aef45638b": "843aef45638b"}
+        f"{ROOT}/downloads/palma-inputs/epdbridge.f2a8903abdcc": "f2a8903abdcc",
+        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.33b509f22aae": "33b509f22aae"}
+
+SF = "/system/bin/surfaceflinger"
+SF_ORIG = "f968ef531a918741428b4b89f06df064d6dbdacd2018b4163ba1ed062834cbe2"
+SF_PATCHED = "fbe81272c6d5a6ed2439571164224037c66a3a48992299dba2e549ddfcd0a1ab"
+
+
+def palma_colour_matrix(img, cmds, work, debugfs, put):
+    """Boox puts a contrast on every picture before the panel gets it. Here the daemon asks SurfaceFlinger for the same with
+    its colour matrix (call 1015), but this display's driver says it applies the matrix itself and does nothing, so the GPU
+    skips it. Display::getSkipColorTransform() const (file offset 0x3c72c0) is made to answer no: the GPU then does it.
+    Only the pinned build of LineageOS 24.0 ginkgo 20261118 is patched. Tried live on test system 43, 2026-12-27."""
+    import hashlib
+    local = f"{work}/surfaceflinger"; debugfs(img, f"dump {SF} {local}"); d = bytearray(open(local, "rb").read())
+    h = hashlib.sha256(d).hexdigest()
+    if h == SF_PATCHED: print("surfaceflinger: colour matrix already on the GPU"); return
+    if h != SF_ORIG: sys.exit(f"surfaceflinger: unread build {h[:12]}; refusing to patch")
+    d[0x3c72c0:0x3c72c8] = bytes.fromhex("00008052c0035fd6")   # mov w0, #0; ret
+    if hashlib.sha256(d).hexdigest() != SF_PATCHED: sys.exit("surfaceflinger: the patched bytes are not the expected ones")
+    open(local, "wb").write(d); put(img, cmds, local, SF, "0100755", "u:object_r:surfaceflinger_exec:s0"); cmds.append(f"set_inode_field {SF} gid 2000")   # as shipped: root shell
+    print("surfaceflinger: the colour matrix is applied by the GPU (Boox's contrast)")
 
 
 def main():
@@ -90,7 +120,7 @@ def main():
         src = src.replace(old, new)
     sys.argv = [RECIPE] + sys.argv[1:]
     code = compile(src, RECIPE, "exec")
-    exec(code, {"__name__": "__main__", "__file__": RECIPE_HOME})   # its inputs are found from the shared source's root
+    exec(code, {"__name__": "__main__", "__file__": RECIPE_HOME, "palma_colour_matrix": palma_colour_matrix})   # its inputs are found from the shared source's root
 
 
 if __name__ == "__main__":

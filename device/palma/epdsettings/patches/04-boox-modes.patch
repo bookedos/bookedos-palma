@@ -1,0 +1,383 @@
+The Palma's own Boox modes beside ours (2026-12-27): one refresh list, Auto (default), Regal, HD, Speed, then Fast,
+Quality, Page by page and, for one app, Web. Regal and HD have their two settings, ours keep manual refresh and cleanup.
+
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 10d652e..b488337 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -17,8 +17,8 @@ android {
+         targetSdk = 36
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 26
+-        versionName = "0.1.23"
++        versionCode = 27
++        versionName = "0.1.24"
+     }
+ 
+     buildTypes {
+diff --git a/app/src/main/java/com/bookedos/epdsettings/Config.kt b/app/src/main/java/com/bookedos/epdsettings/Config.kt
+index 49d5d17..07d080b 100644
+--- a/app/src/main/java/com/bookedos/epdsettings/Config.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/Config.kt
+@@ -52,17 +52,32 @@ enum class Mode(val key: String, val title: String, val blurb: String, val hidde
+ 
+ data class AppMode(val pkg: String, val mode: Mode)
+ 
++/** Which device this is: the image names it in /system/etc/epdbridge.device, the file the bridge reads too. */
++object Device {
++    @Volatile internal var palma: Boolean = try { java.io.File("/system/etc/epdbridge.device").readText().trim() == "palma1" } catch (_: Exception) { false }
++}
++
+ /* 2026-12-12: the Go 7's own 4.3.1 refresh modes (Regal, HD, Speed), the default refresh profile (the bridge's stock_* keys),
+    names and order as Boox shows them. Fast and Auto since 2026-12-15 are our own, the experimental refresh's Fast and Auto
+    (RefreshStyle) offered beside them. */
+ enum class StockMode(val key: String, val title: String) {
+-    REGAL("regal", "Regal"), HD("hd", "HD"), SPEED("speed", "Speed"), FAST("fast", "Fast"), AUTO("auto", "Auto");
++    REGAL("regal", "Regal"), HD("hd", "HD"), SPEED("speed", "Speed"), FAST("fast", "Fast"), AUTO("auto", "Auto"),
++    QUALITY("quality", "Quality"), CALM("calm", "Page by page"), WEB("web", "Web");   // the Palma only (2026-12-27)
+     companion object {
+-        fun fromKey(k: String): StockMode? = entries.firstOrNull { it.key == k }
++        private val shared = listOf(REGAL, HD, SPEED, FAST, AUTO)
++        /** The Palma: our Auto first, Boox's own three next to it, then our other choices. */
++        val palmaMain = listOf(AUTO, REGAL, HD, SPEED)
++        val palmaMore = listOf(FAST, QUALITY, CALM)
++        /** the modes a whole device can be set to, and the Quick Panel shows */
++        val everyApp get() = if (Device.palma) palmaMain + palmaMore else shared
++        /** what a file with no stock_system / stock_other means (the bridge's own defaults) */
++        val systemDefault get() = if (Device.palma) AUTO else HD
++        val otherDefault get() = if (Device.palma) AUTO else SPEED
++        fun fromKey(k: String): StockMode? = offered(false).firstOrNull { it.key == k }
+         /** the mode picked for [pkg] for now, from the bridge's stock_temp=<pkg>:<mode> state line; null when there is none */
+         fun temporary(stateValue: String?, pkg: String): StockMode? = stateValue?.takeIf { it.substringBeforeLast(':', "") == pkg }?.let { fromKey(it.substringAfterLast(':')) }
+         /** the modes offered to an app: every one for every app since 2026-12-14 (stock 4.3.1 gave system apps HD and Speed only) */
+-        @Suppress("UNUSED_PARAMETER") fun offered(system: Boolean) = entries.toList()
++        @Suppress("UNUSED_PARAMETER") fun offered(system: Boolean) = if (Device.palma) everyApp + WEB else shared
+     }
+ }
+ 
+@@ -256,8 +271,8 @@ data class Config(
+     // every refresh choice above. Stock's own records below; neither profile ever writes the other's.
+     val refreshExperimental: Boolean = false,
+     val stockApps: Map<String, StockMode> = emptyMap(),
+-    val stockSystem: StockMode = StockMode.HD,
+-    val stockOther: StockMode = StockMode.SPEED,
++    val stockSystem: StockMode = StockMode.systemDefault,
++    val stockOther: StockMode = StockMode.otherDefault,
+     val stockGcTaps: Int = 20,            // a full refresh every N taps, 0 = never (4.3.1's Full Refresh by Tap, 0..50)
+     val stockDragSpeed: Boolean = true,   // Speed while dragging (4.3.1's Switch to Speed Mode when dragging)
+     val readBack: ReadBack = ReadBack.NONE,
+@@ -441,8 +456,8 @@ data class Config(
+             val has = { k: String -> text.split("\n").any { isStockLine(it.trimEnd('\r')) && it.startsWith("$k=") } }
+             fun single(k: String, v: String, default: String, cur: String) { if (v != cur) want[k] = if (v == default && !has(k)) null else "$k=$v" }   // unchanged: its line, spelling and duplicates stay as they are
+             single("refresh_profile", if (c.refreshExperimental) "experimental" else "stock", "stock", if (now.refreshExperimental) "experimental" else "stock")
+-            single("stock_system", c.stockSystem.key, StockMode.HD.key, now.stockSystem.key)
+-            single("stock_other", c.stockOther.key, StockMode.SPEED.key, now.stockOther.key)
++            single("stock_system", c.stockSystem.key, StockMode.systemDefault.key, now.stockSystem.key)
++            single("stock_other", c.stockOther.key, StockMode.otherDefault.key, now.stockOther.key)
+             single("stock_gc_taps", c.stockGcTaps.toString(), "20", now.stockGcTaps.toString())
+             single("stock_drag_speed", if (c.stockDragSpeed) "1" else "0", "1", if (now.stockDragSpeed) "1" else "0")
+             var room = STOCK_APPS_MAX - now.stockApps.size
+@@ -606,7 +621,7 @@ data class Config(
+                     // serialize() writes these itself; filing them under extra appended another copy on
+                     // every save. ink_tile is retired (the bridge parsed it into a dead variable) and
+                     // must be dropped here too, or it would be preserved forever as an extra line.
+-                    "refresh_profile" -> if (raw.startsWith(k)) c = c.copy(refreshExperimental = stockTrim(v) == "experimental")
++                    "refresh_profile" -> if (raw.startsWith(k)) c = c.copy(refreshExperimental = !Device.palma && stockTrim(v) == "experimental")   // the Palma has one list of refreshes; an older file still says experimental
+                     "stock_system" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.let { c = c.copy(stockSystem = it) }
+                     "stock_other" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.let { c = c.copy(stockOther = it) }
+                     "stock_gc_taps" -> if (raw.startsWith(k)) stockNumber(stockTrim(v))?.let { c = c.copy(stockGcTaps = it.coerceIn(0, 50).toInt()) }
+@@ -680,6 +695,10 @@ fun Config.applyProfile(pkg: String, p: Profile): Config =
+ /** Everything one app carries, removed: back to the device defaults. */
+ /** keepRefresh: the experimental refresh records (mode, raw app rule, drag, adaptive goal) stay, for a reset under the stock
+  *  profile, which takes back only the stock rule (editStock) and the appearance. */
++/** The Palma: an app the image (or an older settings file) gave the reading treatment, with no choice of its own since. The
++ *  bridge honours it while the device is on Auto, so the page says so; any choice made for the app replaces it. */
++fun Config.palmaReading(pkg: String): Boolean = Device.palma && pkg !in stockApps && apps.any { it.pkg == pkg && it.mode == Mode.READING }
++fun Config.withoutReading(pkg: String) = copy(apps = apps.filterNot { it.pkg == pkg && it.mode == Mode.READING })
+ fun Config.resetScope(pkg: String, keepRefresh: Boolean = false) = copy(enhRules = enhRules.filterNot { it.pkg == pkg },
+     scrollApps = scrollApps - pkg, btnRules = btnRules.filterNot { it.scope == pkg }, presetOf = presetOf - pkg, lightApps = lightApps - pkg).let { c ->
+     if (keepRefresh) c else c.copy(apps = apps.filterNot { it.pkg == pkg }, extra = extra.filterNot { it.startsWith("app=$pkg:") }, dragSettleApps = dragSettleApps - pkg, adaptiveApps = adaptiveApps - pkg)
+diff --git a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
+index 320846f..452eda0 100644
+--- a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
+@@ -344,7 +344,7 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
+                 "styles" -> StylesPage(config, scope, ::update)
+                 "calibration" -> CalibrationFlow(activity, config, scope, ::update)
+                 "refresh" -> RefreshPage(activity, config, scope, state, ::update, ::updateStock, open)
+-                "cleanup" -> if (config.refreshExperimental) CleanupPage(config) { c -> if (ConfigStore.inForce(activity)) update(c) else { refused(); page = "refresh" } }   // checked at each write, not only at the poll (R9.9)
++                "cleanup" -> if (palmaDevice && !config.refreshExperimental) CleanupPage(config, ::update) else if (config.refreshExperimental) CleanupPage(config) { c -> if (ConfigStore.inForce(activity)) update(c) else { refused(); page = "refresh" } }   // checked at each write, not only at the poll (R9.9)
+                     else LaunchedEffect(Unit) { page = "refresh" }   // an experimental page: gone when stock is in force (R8.10)
+                 "buttons" -> ButtonsPage(activity, config, scope, state, ::update, open)
+                 "timing" -> TimingPage(config, ::update)
+@@ -402,12 +402,12 @@ private fun HomePage(activity: ComponentActivity, config: Config, scope: String,
+         // the reset takes back the profile in force's refresh only: under stock the stock rule, under Experimental the experimental ones
+         val stockNow = !config.refreshExperimental
+         // shown only when the reset in force has something to take back (under stock, Experimental-only overrides stay, R27.1)
+-        val resettable = if (stockNow) config.stockApps.containsKey(scope) || config.resetScope(scope, keepRefresh = true) != config
++        val resettable = if (stockNow) config.stockApps.containsKey(scope) || config.resetScope(scope, keepRefresh = !palmaDevice) != config
+             else sc.overridden || config.lightApps.containsKey(scope)
+         if (resettable) NavRow("Use device settings", "Reset") {
+             // a refused stock edit ends the reset; the whole save is checked against the profile this page showed (R11.1)
+             if (!stockNow || updateStock { it.copy(stockApps = it.stockApps - scope) })
+-                updateAs(ConfigStore.load(activity).resetScope(scope, keepRefresh = stockNow), !stockNow)   // from the file as the stock edit left it (R7.10), checked against the profile pressed under (R12.1)
++                updateAs(ConfigStore.load(activity).resetScope(scope, keepRefresh = stockNow && !palmaDevice), !stockNow)   // from the file as the stock edit left it (R7.10), checked against the profile pressed under (R12.1)
+         }
+     }
+     if (state["touch_lock"] == "1") ValueRow("Touch lock", "On")
+@@ -518,7 +518,8 @@ private fun RefreshPage(activity: ComponentActivity, config: Config, scope: Stri
+                         updateStock: ((Config) -> Config) -> Boolean, open: (String) -> Unit) {
+     if (scope in OWNED_APPS) { OwnedNotice(); return }
+     val experimental = refreshExperimental(config, state)
+-    if (!experimental) StockRefresh(activity, config, scope, updateStock) else ExperimentalRefresh(activity, config, scope, update, open)
++    if (palmaDevice && !experimental) PalmaRefresh(activity, config, scope, update, updateStock, open)
++    else if (!experimental) StockRefresh(activity, config, scope, updateStock) else ExperimentalRefresh(activity, config, scope, update, open)
+     Spacer(Modifier.height(8.dp))
+     if (palmaDevice) { }   // the Palma has one set of refreshes: nothing to switch between
+     else if (state["profile_forced"] == "1") ValueRow("Experimental refreshes", if (experimental) "On" else "Off")
+@@ -538,7 +539,9 @@ fun isSystemPackage(ctx: android.content.Context, pkg: String): Boolean = try {
+ /** The app's stock mode: its own rule when it may have it, else its class default. */
+ fun stockModeOf(ctx: android.content.Context, config: Config, pkg: String): StockMode {
+     val system = isSystemPackage(ctx, pkg)
+-    return config.stockApps[pkg]?.takeIf { it in StockMode.offered(system) } ?: if (system) config.stockSystem else config.stockOther
++    val device = if (system) config.stockSystem else config.stockOther
++    if (device == StockMode.AUTO && config.palmaReading(pkg)) return StockMode.CALM
++    return config.stockApps[pkg]?.takeIf { it in StockMode.offered(system) } ?: device
+ }
+ 
+ /** The home screen's package, exactly (never "a package whose name contains launcher": KOReader's is org.koreader.launcher). */
+@@ -547,7 +550,8 @@ fun homePackage(ctx: android.content.Context): String? = try {
+ } catch (_: Exception) { null }
+ 
+ private fun stockTitle(ctx: android.content.Context, config: Config, scope: String): String =
+-    if (scope == "*") "${config.stockSystem.title}, ${config.stockOther.title}"
++    if (palmaDevice && scope == "*" && config.stockSystem == config.stockOther) (if (config.fullEvery == -1 && config.stockOther !in BOOX_MODES) "Manual" else config.stockOther.title)
++    else if (scope == "*") "${config.stockSystem.title}, ${config.stockOther.title}"
+     else if (scope in STOCK_MANAGED) "App"
+     else stockModeOf(ctx, config, scope).title
+ 
+@@ -581,6 +585,38 @@ private fun StockRefresh(activity: ComponentActivity, config: Config, scope: Str
+ }
+ private const val AS_DEVICE_STOCK = "\u0001device"
+ 
++/** Boox's own modes: the two settings under them apply to these alone, manual refresh and cleanup to ours. */
++private val BOOX_MODES = setOf(StockMode.REGAL, StockMode.HD, StockMode.SPEED)
++
++// The Palma (2026-12-27): one list for the device, our Auto with Boox 4.2's Regal, HD and Speed, then our other choices;
++// the same for one app, with Web.
++@Composable
++private fun PalmaRefresh(activity: ComponentActivity, config: Config, scope: String, update: (Config) -> Unit, updateStock: ((Config) -> Config) -> Boolean, open: (String) -> Unit) {
++    if (scope in STOCK_MANAGED) { ValueRow("Refresh", "Managed by the app"); return }
++    Spacer(Modifier.height(8.dp))
++    val device = scope == "*"
++    val asDevice = if (device) config.stockOther else if (remember(scope) { isSystemPackage(activity, scope) }) config.stockSystem else config.stockOther
++    val current = if (device) (if (config.stockSystem == config.stockOther) config.stockOther.key else "") else config.stockApps[scope]?.key ?: if (asDevice == StockMode.AUTO && config.palmaReading(scope)) StockMode.CALM.key else AS_DEVICE_STOCK
++    val pick = { k: String -> val m = StockMode.fromKey(k)
++        updateStock { c -> if (device) (if (m == null) c else c.copy(stockSystem = m, stockOther = m)) else c.copy(stockApps = if (m == null) c.stockApps - scope else c.stockApps + (scope to m)) }
++        if (!device) {
++            if (m == null && config.palmaReading(scope)) update(ConfigStore.load(activity).withoutReading(scope))
++            EinkEventService.emit(activity, "STOCK_TEMP $scope ${(m ?: asDevice).key}")   // a mode picked for now in the Quick Panel ends with a choice made here
++        }
++    }
++    RadioList((if (device) emptyList() else listOf(AS_DEVICE_STOCK to "As device (${asDevice.title})")) + StockMode.palmaMain.map { it.key to it.title }, current, pick)
++    Section("More")
++    RadioList((StockMode.palmaMore + (if (device) emptyList() else listOf(StockMode.WEB))).map { it.key to it.title }, current, pick)
++    if (!device) return
++    Section("Regal and HD")
++    InkSlider("Full refresh every", config.stockGcTaps.toFloat(), 0f..50f, 49, { n -> n.roundToInt().let { if (it == 0) "Off" else if (it == 1) "1 tap" else "$it taps" } },
++        { v -> v.roundToInt().let { n -> if (n != config.stockGcTaps) updateStock { it.copy(stockGcTaps = n) } } })
++    SwitchRow(config.stockDragSpeed, "Speed while scrolling") { on -> updateStock { it.copy(stockDragSpeed = on) } }
++    Section("Auto, Fast and Quality")
++    ManualRefresh(config, update)
++    NavRow("Refresh cleanup", "") { open("cleanup") }
++}
++
+ // Our own refresh choices, behind "Experimental refreshes": exactly as before 2026-12-12.
+ @Composable
+ private fun ExperimentalRefresh(activity: ComponentActivity, config: Config, scope: String, update: (Config) -> Unit, open: (String) -> Unit) {
+@@ -592,19 +628,26 @@ private fun ExperimentalRefresh(activity: ComponentActivity, config: Config, sco
+         if (!k.startsWith("\u0000")) update(RefreshStyle.apply(config, scope, k))
+     }
+     Spacer(Modifier.height(8.dp))
++    ManualRefresh(config, update)
++    NavRow("Refresh cleanup", "Device") { open("cleanup") }
++}
++
++@Composable
++private fun ManualRefresh(config: Config, update: (Config) -> Unit) {
+     // The switch is fullEvery == -1 and nothing else: the other fields it sets are also reachable on their own.
+     // The idle clean it zeroes is remembered so turning the switch off gives it back (the default when nothing was remembered).
+     var idleBefore by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(-1) }
+     SwitchRow(config.fullEvery == -1, "Manual refresh only") { on ->
+-        if (on) { idleBefore = config.idleCleanS; update(config.copy(live = false, fullEvery = -1, cleanOnSwitch = 0, idleCleanS = 0, animate = false)) }
++        if (palmaDevice) { if (on) idleBefore = config.idleCleanS   // moving pages are the refresh's own business there, manual or not
++            update(if (on) config.copy(fullEvery = -1, cleanOnSwitch = 0, idleCleanS = 0) else config.copy(fullEvery = 0, cleanOnSwitch = 1, idleCleanS = if (idleBefore > 0) idleBefore else Config().idleCleanS)) }
++        else if (on) { idleBefore = config.idleCleanS; update(config.copy(live = false, fullEvery = -1, cleanOnSwitch = 0, idleCleanS = 0, animate = false)) }
+         else update(config.copy(live = true, fullEvery = 0, cleanOnSwitch = 1, idleCleanS = if (idleBefore >= 0) idleBefore else Config().idleCleanS, animate = true))
+     }
+-    NavRow("Refresh cleanup", "Device") { open("cleanup") }
+ }
+ 
+ @Composable
+ private fun CleanupPage(config: Config, update: (Config) -> Unit) {
+-    SwitchRow(config.live, "Redraw while things move") { update(config.copy(live = it)) }
++    if (!palmaDevice) SwitchRow(config.live, "Redraw while things move") { update(config.copy(live = it)) }
+     InkSlider("Settle delay", config.settleMs.toFloat(), 60f..600f, 26, { Units.seconds(it.roundToInt()) }, { update(config.copy(settleMs = it.roundToInt())) })
+     SwitchRow(config.idleCleanS > 0, "Clean after scrolling") { update(config.copy(idleCleanS = if (it) Config().idleCleanS.coerceAtLeast(1) else 0)) }
+     if (config.idleCleanS > 0) InkSlider("Wait", config.idleCleanS.toFloat(), 1f..60f, 58, { "${it.roundToInt()} s" }, { update(config.copy(idleCleanS = it.roundToInt())) })
+@@ -691,7 +734,7 @@ private fun ScrollPage(config: Config, scope: String, sc: ScopeSettings, update:
+     if (scope in OWNED_APPS) { OwnedNotice(); return }
+     InkSlider("Scroll distance", sc.scrollPct.toFloat(), 20f..100f, 15, { "${((it / 5).roundToInt() * 5)}%" }, { update(config.withScopeScroll(scope, (it / 5).roundToInt() * 5)) })
+     if (scope != "*" && config.scrollApps.containsKey(scope)) ActionBox("Use device distance", modifier = Modifier.padding(vertical = 6.dp)) { update(config.copy(scrollApps = config.scrollApps - scope)) }
+-    if (scope != "*" && config.refreshExperimental) {   // our own drag treatment: an experimental refresh choice
++    if (scope != "*" && (config.refreshExperimental || (palmaDevice && scope !in STOCK_MANAGED && stockModeOf(androidx.compose.ui.platform.LocalContext.current, config, scope).let { it !in BOOX_MODES && it != StockMode.CALM }))) {   // our own drag treatment: an experimental refresh choice
+         Section("Dragging")
+         Chips(listOf("live" to "Paint while dragging", "settle" to "Paint when it stops"), if (scope in config.dragSettleApps) "settle" else "live") { v ->
+             update(config.copy(dragSettleApps = if (v == "settle") (config.dragSettleApps + scope).distinct() else config.dragSettleApps - scope))
+@@ -841,7 +884,7 @@ private fun DevPage(activity: ComponentActivity, config: Config, scope: String,
+  * illustration, 2026-10-18): body 260 x 283, screen 200 x 267 at (9, 9), buttons 12 x 30 at x 228, y 105 and 141.
+  */
+ /** the image names its device in /system/etc/epdbridge.device (palma1 on the Palma) */
+-private val palmaDevice: Boolean by lazy { try { java.io.File("/system/etc/epdbridge.device").readText().trim() == "palma1" } catch (_: Exception) { false } }
++private val palmaDevice: Boolean get() = Device.palma
+ 
+ @Composable
+ private fun ButtonDiagram() {
+diff --git a/app/src/main/java/com/bookedos/epdsettings/QuickAdjustActivity.kt b/app/src/main/java/com/bookedos/epdsettings/QuickAdjustActivity.kt
+index 61814de..33b059c 100644
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickAdjustActivity.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickAdjustActivity.kt
+@@ -39,7 +39,7 @@ class QuickAdjustActivity : Activity() {
+      *  undo the same kind of edit whatever happens to the profile meanwhile (R9.5). */
+     private var rowIsStock = false
+     private fun stockSlot(): StockMode? = stockPkg?.let { config.stockApps[it] } ?: if (stockPkg == null) config.stockOther else null
+-    private fun stockShown(): String = when { stockPkg == null -> "Other apps: ${config.stockOther.title}"; stockPkg in STOCK_MANAGED -> "App"
++    private fun stockShown(): String = when { stockPkg == null -> if (Device.palma) config.stockOther.title else "Other apps: ${config.stockOther.title}"; stockPkg in STOCK_MANAGED -> "App"
+         stockPkg == homePackage(this) -> "Home screen: ${stockModeOf(this, config, stockPkg!!).title}"   // over the home screen the rule is the launcher's own, not the device's (R27.2)
+         else -> stockModeOf(this, config, stockPkg!!).title }
+     private var row = 0
+@@ -89,7 +89,7 @@ class QuickAdjustActivity : Activity() {
+     private fun stockStep(up: Boolean) {
+         val p = stockPkg
+         if (p != null && p in STOCK_MANAGED) return   // the app schedules its own refresh: no stock mode applies
+-        val offered = StockMode.offered(p != null && isSystemPackage(this, p))
++        val offered = if (p == null) StockMode.everyApp else StockMode.offered(isSystemPackage(this, p))
+         // the next mode from the file's current value, read under the lock, not this screen's copy (R18.2)
+         val next = { c: Config -> val cur = if (p == null) c.stockOther else stockModeOf(this, c, p); offered[(offered.indexOf(cur).coerceAtLeast(0) + if (up) 1 else -1).coerceIn(0, offered.size - 1)] }
+         if (!setStock(p, null, next = next)) editing = false   // stock is no longer in force: the row closes, showing what is on file (R12.6)
+@@ -106,7 +106,7 @@ class QuickAdjustActivity : Activity() {
+         var before: StockMode? = null   // the file's slot under the lock, not this screen's copy (R11.5)
+         val r = ConfigStore.editStock(this, if (onlyIf != null) null else false) { c -> before = slotOf(c); if (onlyIf != null && !onlyIf(c)) c
+             else { val mm = next?.invoke(c) ?: m
+-                if (p == null) c.copy(stockOther = mm!!) else c.copy(stockApps = if (mm == null) c.stockApps - p else c.stockApps + (p to mm)) } }
++                if (p == null) (if (Device.palma) c.copy(stockSystem = mm!!, stockOther = mm) else c.copy(stockOther = mm!!)) else c.copy(stockApps = if (mm == null) c.stockApps - p else c.stockApps + (p to mm)) } }
+         // a forward step refused, or not applied (the rule cap, a failed write): the whole screen starts again from the file
+         // (R15.4, R16.9); a failed undo keeps every undo state as it is, so it can be tried again (R21.2)
+         if (onlyIf != null && (r == null || !r.applied)) return false
+diff --git a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+index f8aeec9..3c68f79 100644
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+@@ -246,13 +246,16 @@ class QuickPanelActivity : Activity() {
+         val saved = { if (app == null) config.stockOther else stockModeOf(this, config, app) }
+         val title = heading("").apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+         parent.addView(title)
+-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+-        StockMode.offered(app != null && isSystemPackage(this, app)).forEach { m ->
+-            row.addView(TextView(this).apply {
++        // the Palma: Auto and Boox's own three on one line, our others under them
++        val lines = if (Device.palma) listOf(StockMode.palmaMain, StockMode.palmaMore + (if (saved() == StockMode.WEB) listOf(StockMode.WEB) else emptyList())) else listOf(StockMode.offered(app != null && isSystemPackage(this, app)))
++        val rows = lines.map { LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; if (it !== lines.first()) setPadding(0, dp(8), 0, 0) } }
++        lines.forEachIndexed { i, line -> line.forEach { m ->
++            rows[i].addView(TextView(this).apply {
+                 text = m.title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; tag = m.key; maxLines = 1
++                if (Device.palma) { maxLines = 2; textSize = 13f; setPadding(dp(2), 0, dp(2), 0) }   // "Page by page", also in large type
+                 layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+                 fun save(): Boolean {
+-                    val after = if (app == null) ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockOther = m) }
++                    val after = if (app == null) ConfigStore.editStock(this@QuickPanelActivity, false) { c -> if (Device.palma) c.copy(stockSystem = m, stockOther = m) else c.copy(stockOther = m) }
+                         else ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockApps = c.stockApps + (app to m)) }
+                     if (after == null) { recreate(); return false }   // stock no longer in force (R11.7)
+                     config = config.copy(stockApps = after.file.stockApps, stockOther = after.file.stockOther, stockSystem = after.file.stockSystem)   // what the file now says (R9.10)
+@@ -267,16 +270,17 @@ class QuickPanelActivity : Activity() {
+                     if (save()) {
+                         // the saved mode is the one in force too: the bridge drops any other picked for now
+                         if (app != null) { EinkEventService.emit(this@QuickPanelActivity, "STOCK_TEMP $app ${m.key}"); stockNow = null }
+-                        android.widget.Toast.makeText(applicationContext, "${m.title} saved for ${if (app == null) "other apps" else label(app)}", android.widget.Toast.LENGTH_SHORT).show()
++                        android.widget.Toast.makeText(applicationContext, "${m.title} saved for ${if (app == null) (if (Device.palma) "the device" else "other apps") else label(app)}", android.widget.Toast.LENGTH_SHORT).show()
+                     } else android.widget.Toast.makeText(applicationContext, "Not saved, try again", android.widget.Toast.LENGTH_SHORT).show()
+                     repaintAll(); true
+                 }
+             })
+-        }
+-        val paint = { title.text = "Refresh · ${if (app == null) "Other apps" else label(app)} · Default: ${saved().title}"
+-            val cur = (stockNow ?: saved()).key; for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
++        } }
++        val everything = if (Device.palma) "Device" else "Other apps"
++        val paint = { title.text = "Refresh · ${if (app == null) everything else label(app)} · Default: ${saved().title}"
++            val cur = (stockNow ?: saved()).key; for (row in rows) for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
+         paint(); repaints += paint
+-        parent.addView(row)
++        rows.forEach { parent.addView(it) }
+     }
+ 
+     /* user_rotation: 0 = top up, 1 = top to the left, 2 = upside down, 3 = top to the right */
+@@ -541,7 +545,7 @@ class QuickPanelActivity : Activity() {
+             val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = dp(8) } }
+             val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginStart = dp(8) } }
+             fill(left, items.filter { PanelLayout.isRow(it) }); fill(right, items.filter { !PanelLayout.isRow(it) })
+-            cols.addView(left); cols.addView(right); page.addView(cols)
++            cols.addView(if (Device.palma) android.widget.ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; layoutParams = left.layoutParams; left.layoutParams = android.widget.FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT); addView(left) } else left); cols.addView(right); page.addView(cols)
+             page.addView(closeZone(LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44))))
+         } else {
+             body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+diff --git a/app/src/test/java/com/bookedos/epdsettings/ConfigTest.kt b/app/src/test/java/com/bookedos/epdsettings/ConfigTest.kt
+index 4a7a134..c3bda2a 100644
+--- a/app/src/test/java/com/bookedos/epdsettings/ConfigTest.kt
++++ b/app/src/test/java/com/bookedos/epdsettings/ConfigTest.kt
+@@ -496,4 +496,44 @@ class ConfigTest {
+         val back = Config.parse(Config.wholeSaveText(target2, mine.serialize(), undo = true).first)
+         assertEquals(10, back.lightOf("com.example.a").first)
+     }
++
++    // ---- the Palma (2026-12-27): one list, our Auto beside Boox's Regal, HD and Speed, then our other choices
++    private fun <T> onPalma(body: () -> T): T { val was = Device.palma; Device.palma = true; try { return body() } finally { Device.palma = was } }
++
++    @Test fun palmaDefaultsToAutoAndIgnoresTheOldSwitch() = onPalma {
++        val c = Config.parse("cold=3\nrefresh_profile=experimental\n")
++        assertFalse("an older file's switch is ignored, as the bridge ignores it", c.refreshExperimental)
++        assertEquals(StockMode.AUTO, c.stockSystem); assertEquals(StockMode.AUTO, c.stockOther)
++        val out = Config.replaceStockLines("cold=3\n", Config.parse("cold=3\n").copy(stockSystem = StockMode.HD, stockOther = StockMode.HD))
++        assertTrue(out, "stock_system=hd\n" in out && "stock_other=hd\n" in out)
++        assertEquals("cold=3\n", Config.replaceStockLines("cold=3\n", Config.parse("cold=3\n")))
++    }
++
++    @Test fun palmaListsAreExactlyTheBridgesNames() = onPalma {
++        assertEquals(listOf("auto", "regal", "hd", "speed", "fast", "quality", "calm"), StockMode.everyApp.map { it.key })
++        assertEquals("web", StockMode.offered(false).last().key)
++    }
++
++    @Test fun palmaReadingRuleShowsUntilAChoiceIsMade() = onPalma {
++        val c = Config(apps = listOf(AppMode("org.koreader.launcher", Mode.READING), AppMode("com.x", Mode.FAST)))
++        assertTrue(c.palmaReading("org.koreader.launcher")); assertFalse(c.palmaReading("com.x"))
++        assertFalse(c.copy(stockApps = mapOf("org.koreader.launcher" to StockMode.AUTO)).palmaReading("org.koreader.launcher"))
++        assertEquals(listOf(AppMode("com.x", Mode.FAST)), c.withoutReading("org.koreader.launcher").apps)
++        assertFalse(c.resetScope("org.koreader.launcher").palmaReading("org.koreader.launcher"))
++    }
++
++    @Test fun theReadingRuleMeansNothingOnTheOtherDevice() =
++        assertFalse(Config(apps = listOf(AppMode("a", Mode.READING))).palmaReading("a"))
++
++    @Test fun palmaOffersOurOtherChoices() = onPalma {
++        assertEquals(listOf("auto", "regal", "hd", "speed", "fast", "quality", "calm"), StockMode.everyApp.map { it.key })
++        val c = Config.parse("stock_system=quality\nstock_other=calm\nstock_app=com.example.a:web\n")
++        assertEquals(StockMode.QUALITY, c.stockSystem); assertEquals(StockMode.CALM, c.stockOther); assertEquals(StockMode.WEB, c.stockApps["com.example.a"])
++        assertEquals("a file keeps its records through a whole save", c.stockApps, Config.parse(Config.keepStockLines("stock_app=com.example.a:web\n", c.serialize())).stockApps)
++    }
++
++    @Test fun thePalmaChoicesAreNotTheOtherDevices() {
++        assertEquals(StockMode.HD, Config.parse("stock_system=quality\n").stockSystem)
++        assertEquals(5, StockMode.offered(false).size)
++    }
+ }

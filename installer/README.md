@@ -4,9 +4,8 @@ One folder that checks a Boox Palma, backs up everything on it, installs BookedO
 back. It is for the first Boox Palma only, not the Palma 2 and not any other model: anything else is refused before
 a single write.
 
-**State, 2026-12-27: Check, Back up, Install and Restore have each been done on one real Palma, Install with this
-very image. Unlock never has.** What has
-not been tried on a real one is listed under "Not proven yet".
+**State, 2026-12-27: Check, Back up, Install and Restore have each been done on one real Palma. Unlock never has.**
+What has not been tried on a real one is listed under "Not proven yet".
 
 ## What it erases
 
@@ -71,7 +70,7 @@ another Boox model with the same chip; nobody has tried it on a Palma for this p
 
 - Mac: double-click `Start on Mac.command`. If macOS cannot check the file: System Settings > Privacy & Security >
   Open Anyway, then double-click again.
-- Windows: double-click `Start on Windows.bat`. Not tried on Windows yet (see below).
+- Windows: double-click `Start on Windows.bat`. Nobody has connected a real Palma to it on Windows yet (see below).
 - Linux: run `sh start-on-linux.sh` in this folder.
 
 To look around without a Palma, add `--dry-run`: the same menu with a pretend one.
@@ -126,7 +125,7 @@ To look around without a Palma, add `--dry-run`: the same menu with a pretend on
 - Any Palma other than that one.
 - Carrying on after the cable was pulled in the middle of a write.
 - Getting into EDL mode when the Palma does not start.
-- Windows and Linux.
+- Windows and Linux with a real Palma connected.
 
 ## What is left out on purpose
 

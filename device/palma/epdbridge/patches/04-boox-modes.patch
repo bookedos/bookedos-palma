@@ -1,0 +1,783 @@
+Boox 4.2's own refresh modes on the Palma (2026-12-27, docs/research/STOCK-REFRESH.md): Regal, HD and Speed as this panel's
+stock system sends them, its scrolling refresh and turbo, beside our Auto (default), Fast, Quality, Page by page and Web.
+
+diff --git a/epdbridge.c b/epdbridge.c
+index 094ac5b..e9df768 100644
+--- a/epdbridge.c
++++ b/epdbridge.c
+@@ -180,6 +180,24 @@ static int cfg_live_dither = 0, live_mode_now = 0; static long live_dither_sends
+    frames (scrolling, Speed), not only the finder's. Off until it has been seen working on this panel's glass. */
+ static int cfg_palma_y1 = 0;
++/* The Palma's own Boox modes (2026-12-27, docs/research/STOCK-REFRESH.md): Boox 4.2 on this very panel sends exactly these
++   records, so a send the stock profile decided (palma_stock_rec, set around it in refresh_rect) may carry waveform 16
++   (Regal, partial), flag 0x2000 on waveform 4 and flag 0x1000 on a GC16 full (the tap clean); 255 is 2 to the driver.
++   Everything else about the filter stays.
++   Waveform 16 goes out as 2 (2026-12-27): the driver this Palma runs only tells its display controller 1, 2, 4 or 255 and
++   drops everything else without a word (it answers 0 instead of 1), so the greys never came with Regal's own number. */
++static int palma_stock_rec = 0;
+ static int ebc_send(int fd, struct ebc_update *u) {   /* every 0x700c of the daemon; the Palma rules in the profile block */
+-    if (IS_PALMA) {
++    if (IS_PALMA && palma_stock_rec) {
++        unsigned w = u->waveform_mode == 255 ? 2 : u->waveform_mode, f = u->flags;
++        if (w == 4 && f == 0x2000) f = 0x2000;
++        else if (w == 2 && f == 0x1000 && u->update_mode == UPD_FULL) f = 0x1000;
++        else f = 0;
++        if (w != 1 && w != 2 && w != 4) { w = 2; f = 0; }
++        u->waveform_mode = w; u->flags = f; u->dither = 0; u->quant_bit = 0; memset(&u->alt_buffer_data, 0, sizeof u->alt_buffer_data);
++        if (u->update_mode > 1) u->update_mode = 1;
++        if (u->left >= (unsigned)SCREEN_W || u->top >= (unsigned)SCREEN_H || !u->width || !u->height) return 0;
++        if (u->left + u->width > (unsigned)SCREEN_W) u->width = SCREEN_W - u->left;
++        if (u->top + u->height > (unsigned)SCREEN_H) u->height = SCREEN_H - u->top;
++    } else if (IS_PALMA) {
+         unsigned w0 = u->waveform_mode, f0 = u->flags;
+         if (u->waveform_mode != 1 && u->waveform_mode != 2 && u->waveform_mode != 4) u->waveform_mode = 2;
+@@ -197,9 +215,106 @@ static int ebc_send(int fd, struct ebc_update *u) {   /* every 0x700c of the dae
+     /* the Palma's driver answers 1 for an update it took; the Go 7's answers 0, and every caller reads anything but 0 as
+        a refusal and sends again: on the Palma that was a whole-screen GC full every 13 ms (2026-11-20, the blinking) */
++    if (IS_PALMA && r == 0) { static int gone; if (gone++ < 5) fprintf(stderr, "epdbridge: palma: update dropped by the driver (wave %u)\n", u->waveform_mode); }
+     if (IS_PALMA && r == 1) r = 0;
+     else if (IS_PALMA && r > 1) { static int odd; if (odd++ < 5) fprintf(stderr, "epdbridge: palma: ioctl 0x700c returned %d (unknown; only 1 is known as taken)\n", r); }
+     return r;
+ }
+-static int ebc_scheme(int fd, int v) { if (IS_PALMA) return 0; return ioctl(fd, CMD_SCHEME, &v); }   /* the Palma: never measured, not sent */
++/* Turbo (2026-12-27): Boox 4.2 sets the panel's A2 frame number with every mode it puts in force, 5 in Speed and 0 in every
++   other mode (ioctl 0x7024 -> the display controller's CMD_TCON_A2_FRAME_NUM, 0 to 6 accepted). A register, lost with the
++   panel's power, so it is sent again after a wake. stock_turbo = the value for Speed (5; 0 = never sent). */
++static int cfg_stock_turbo = 5, palma_turbo_now = 0; static long palma_turbo_sends = 0;
++static void palma_turbo(int fd, int v) {
++    if (!IS_PALMA || fd < 0 || v == palma_turbo_now || v < 0 || v > 6 || (!cfg_stock_turbo && palma_turbo_now <= 0)) return;
++    int x = v, r = ioctl(fd, 0x7024, &x);
++    if (palma_turbo_sends++ < 20 || r < 0) fprintf(stderr, "epdbridge: palma: turbo %d -> %d rc=%d\n", palma_turbo_now, v, r);
++    palma_turbo_now = v;   /* refused or not, not sent again until it changes or the panel wakes */
++}
++/* Fast mode (2026-12-27, docs/research/STOCK-REFRESH.md): this panel's display controller has a mode of its own for a picture
++   that moves. Boox 4.2 switches it on (0x7006 with 4: CMD_TCON_DISPLAY_MODE 1) before the first two-tone frame and off again
++   (2: mode 0) before the greys, and waits 100 ms there. Without it every scroll ran in the controller's slow mode, whatever
++   the waveform said. The driver itself keeps the mode over a sleep. -1 = not known yet (this daemon just started). */
++static double now(void);
++/* The picture's contrast (2026-12-27, docs/research/STOCK-REFRESH.md): Boox 4.2 turns every frame grey, darkens it and makes
++   light grey white before the panel gets it, at rest and in motion, so a moving page has no grey areas left to break into
++   dots. How far is saved per app. The owner's own stock settings (backup of 2026-11-19): the home screen and Settings
++   contrast 30, white level 131 (139 and up is white); the browser 100 and 52 (229 and up is white, 85 and below nearly
++   black). Boox's shipped default is far weaker (white from 247), and as the first version of this it did not look clean.
++   Here SurfaceFlinger's own colour matrix does it as it composes the plane: a straight line through the white point, for
++   the home screen and the settings pages (stock_contrast_sys, stock_white_sys) and for every other app (stock_contrast,
++   stock_white): gentler than the browser's saved one, which left a video and the pictures of a page black and white, but
++   light grey is still white. Values: the slope in
++   percent (0 = off) and the grey that becomes white. A screencap keeps the untouched picture, so the same curve goes over
++   every screencap row read here (look_row), or the plane and the screencap would never agree. Needs the image's
++   SurfaceFlinger (tools/palma_recipe.py), which applies the matrix itself instead of handing it to display hardware that
++   ignores it. */
++static int cfg_stock_contrast = 125, cfg_stock_white = 235, cfg_stock_contrast_sys = 300, cfg_stock_white_sys = 150, look_now = 0; static unsigned char look_lut[256];
++static int look_gen = 0, look_sent = -1;   /* look_gen: counts every switch; look_sent: what SurfaceFlinger was last told, -1 = not known (this daemon just started) */
++static int look_begin(int *gen) { *gen = __atomic_load_n(&look_gen, __ATOMIC_ACQUIRE); return IS_PALMA ? __atomic_load_n(&look_now, __ATOMIC_ACQUIRE) : 0; }   /* once per capture: one picture, one curve */
++static int look_same(int gen) { return gen == __atomic_load_n(&look_gen, __ATOMIC_ACQUIRE); }   /* no switch while the picture was taken */
++static void look_row(unsigned char *row, size_t n, int on) {   /* the fourth byte keeps the untouched grey, for look_near */
++    if (!on) return;
++    for (size_t i = 0; i < n; i++, row += 4) { unsigned g = (row[0] * 77u + row[1] * 150u + row[2] * 29u + 128) >> 8; row[3] = (unsigned char)g; row[0] = row[1] = row[2] = look_lut[g]; }
++}
++/* A plane pixel against a screencap pixel. SurfaceFlinger puts the contrast on each layer and then blends, a screencap is
++   blended first: under anything see-through (the status bar's icons, the navigation handle, a dimmed page) the plane holds
++   something between the untouched grey and the curve's. That is the same picture, not a change: painting it in made the two
++   bars flip shade and every scroll repaint the full height. Two greys more for the graphics chip's rounding. */
++static inline int look_near(const unsigned char *pl, const unsigned char *sc) {
++    for (int c = 0; c < 3; c++) { int lo = sc[c] < sc[3] ? sc[c] : sc[3], hi = sc[c] < sc[3] ? sc[3] : sc[c]; if (pl[c] < lo - 2 || pl[c] > hi + 2) return 0; }
++    return 1;
++}
++static inline int px_differ(const unsigned char *a, const unsigned char *b, int on) {
++    return on ? !look_near(a, b) : a[0] != b[0] || a[1] != b[1] || a[2] != b[2];
++}
++static int palma_fast_now = -1; static double palma_fast_at = 0; static long palma_fast_ons = 0, palma_fast_offs = 0;
++/* The controller drives itself in fast mode (2026-12-27): Boox 4.2 sends one setup with the first moving frame (AUTO_MODE_CTRL
++   4, the driver's DRM route, kernel 0x56f2c0 to 0x56f740) and nothing for the frames after it (0x56f224 to 0x56f240): the
++   controller follows the picture that is scanned out by itself, at its own rate. A command for every frame, as here before,
++   restarts that drive 22 times a second. 0x7202 is the ioctl for the same register; it takes one off 3 and up, so 5 writes 4.
++   Key stock_drive: 0 = a command for every moving frame, as before. */
++static int cfg_stock_drive = 1; static long palma_self = 0;
++/* The drive itself, by the driver's own names: 4 = "4t", Boox's choice for this panel, for a scroll in Auto, HD and Regal (key
++   stock_variant); 3 = the plain one, for Speed (key stock_variant_speed): the owner compared them on a playing video on
++   2026-12-27 and it had the fewest dancing pixels. 5 = "7t". Changed at once while the fast mode is on. */
++static int cfg_stock_variant = 4, cfg_stock_variant_speed = 3, palma_variant_sent = -1;
++static int palma_in_speed(void);   /* the front app is in Boox's Speed: with the stock modes */
++static double now(void);
++static void palma_drive(int fd) {
++    int v = palma_in_speed() ? cfg_stock_variant_speed : cfg_stock_variant;
++    static double retry; double t0 = now(); if (!cfg_stock_drive || palma_variant_sent == v || t0 < retry) return;
++    int m = v > 2 ? v + 1 : v, r = ioctl(fd, 0x7202, &m);   /* the driver takes one off */
++    if (r < 0 || now() - t0 > 0.15) { palma_variant_sent = -1; retry = now() + 2; }   /* refused, or lost on a controller that is off (it waits 200 ms, then writes to nothing): again, and orders go out until it is taken */
++    else palma_variant_sent = v;
++    static int said; if (said++ < 20 || r < 0) fprintf(stderr, "epdbridge: palma: drive variant %d rc=%d%s\n", v, r, palma_variant_sent < 0 ? ", again in 2 s" : "");
++}
++static int cfg_stock_fast = 1;   /* key stock_fast: 0 = the controller stays in its normal mode, as before */
++/* The controller's flicker filter (2026-12-27): Boox 4.2 sets its strength to 10 for every app (0x7210, EACConfig's
++   antiFlickerDefault -> CMD_TCON_DEBOUNCE_PARM) and its threshold to 128 at start (0x7211, palma_eac.json's ditherThreshold ->
++   CMD_TCON_DEBOUNCE_THRESHOLD). Never sent here before, so the controller ran on its own 4 and 255. Sent with the first
++   update after a start and after each wake. Keys stock_filter and stock_filter_level; -1 = never sent. */
++static int cfg_stock_filter = 10, cfg_stock_filter_level = 128, palma_filter_sent = 0;
++static double now(void);
++static void palma_filter(int fd) {
++    if (!IS_PALMA || fd < 0 || __atomic_exchange_n(&palma_filter_sent, 1, __ATOMIC_ACQ_REL)) return;
++    static double retry; double t0 = now(); if (t0 < retry) { __atomic_store_n(&palma_filter_sent, 0, __ATOMIC_RELEASE); return; }
++    int a = cfg_stock_filter, b = cfg_stock_filter_level, ra = 0, rb = 0;
++    if (a >= 0) ra = ioctl(fd, 0x7210, &a);
++    if (b >= 0) rb = ioctl(fd, 0x7211, &b);
++    if (now() - t0 > 0.15) { retry = now() + 2; __atomic_store_n(&palma_filter_sent, 0, __ATOMIC_RELEASE); }   /* the driver waits 200 ms for a controller that is off, then writes to nothing: again when it is up */
++    static int said; if (said++ < 5 || ra < 0 || rb < 0) fprintf(stderr, "epdbridge: palma: flicker filter %d rc=%d, threshold %d rc=%d\n", a, ra, b, rb);
++}
++static void palma_fast(int fd, int on) {
++    if (!IS_PALMA || fd < 0) return;
++    palma_filter(fd);
++    on = on && cfg_stock_fast;
++    if (on) palma_fast_at = now();
++    if (on == palma_fast_now) { if (on) palma_drive(fd); return; }
++    int was = palma_fast_now, v = on ? 4 : 2, r = ioctl(fd, CMD_SCHEME, &v);
++    if (r < 0) { static int bad; if (bad++ < 5) fprintf(stderr, "epdbridge: palma: fast mode %d refused: %s\n", on, strerror(errno)); return; }   /* asked again with the next update */
++    if (on) { palma_variant_sent = -1; palma_drive(fd); }
++    palma_fast_now = on; if (on) palma_fast_ons++; else palma_fast_offs++;
++    if (!on && was == 1) usleep(100000);   /* Boox's own wait: the controller finishes its last moving frame */
++}
++static int ebc_scheme(int fd, int v) { if (IS_PALMA) { palma_fast(fd, 0); return 0; } return ioctl(fd, CMD_SCHEME, &v); }   /* the Palma has no handwriting scheme to leave: this puts the controller in its normal mode */
+ /* USER waveform mode numbers, as passed to the driver.
+  *
+@@ -262,4 +377,6 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
+ static void write_str(const char *path, const char *v);
+ static double busy_until = 0;
++static double auto_live_at = 0;   /* the last moving frame sent (Boox's modes and ours) */
++static int auto_scrolls = 0, auto_live_sending = 0, auto_settling = 0; static long auto_lives = 0, auto_settles = 0;   /* our Auto on the Palma: scrolls since the last full clean, a moving frame / the greys after it being sent */
+ static int a2_dirty = 0; static double a2_first_at = 0; static long a2_deferred = 0;   /* when the first two-tone paint since the last full pass went out; cleanups held back for hands on the glass */
+ /* union (pixels) of every partial rectangle sent since the last full-mode redraw: A2 residue and
+@@ -321,4 +438,8 @@ static int live_box_ok = 0, lb_x = 0, lb_y = 0, lb_w = 0, lb_h = 0; static long
+    after it is DU (any grey to black or white) and A2 goes on from there. */
+ static int lb_grey = 0; static long live_box_cleans = 0;
++/* lb_still: the camera says its finder holds a still picture (box flag 2) or is about to move (box flag 1). A still one is
++   never repainted as a live frame: any button redrawn on that screen sent the box again in two tones, over its greys, which
++   was the ghost on Resume (2026-12-27). lb_hold_until: nor is it while a clean of it is still running on the glass. */
++static int lb_still = 0; static double lb_hold_until = 0;
+ static int regions = 2;                             /* 1: screencap diff (200 ms), 2: composed framebuffer diff via DRM (~5 ms, default), 0: off */
+ 
+@@ -575,4 +696,5 @@ static int cfg_ld_clip = 1, ld_clipped = 0, ld_px = -1, ld_py = -1; static doubl
+ #define LD_HOLD_S 0.38
+ #define LD_SLOP 24
++#define PALMA_SLOP 16   /* Android's touch slop, 8 dp at the Palma's 320 dpi */
+ static int secure_now = 0;   /* a window that forbids screenshots is on screen: written by the probe thread, read with __atomic */
+ static inline int secure_guard_on(void) { return cfg_secure_guard && __atomic_load_n(&secure_now, __ATOMIC_ACQUIRE); }
+@@ -721,5 +843,5 @@ static int deep_gen = 0;
+ static void deep_leave(const char *why) {
+     __atomic_add_fetch(&deep_gen, 1, __ATOMIC_ACQ_REL);
+-    off_since = 0; fast_audio_hold = 0;
++    off_since = 0; fast_audio_hold = 0; __atomic_store_n(&palma_turbo_now, -1, __ATOMIC_RELEASE); __atomic_store_n(&palma_filter_sent, 0, __ATOMIC_RELEASE); palma_variant_sent = -1;   /* the panel was off: its turbo register is sent again with the next update */
+     if (!__atomic_exchange_n(&deep_asleep, 0, __ATOMIC_ACQ_REL)) { deep_off_at = 0; sleep_alarm_arm(); return; }
+     deep_off_at = 0;
+@@ -1133,5 +1255,5 @@ static struct inflight infl[8]; /* ink_deferred counts pen samples merged into t
+ static long ink_updates = 0, ink_deferred = 0, ink_discarded = 0;
+ static int stroke_snap_wanted = 0, stroke_snap_valid = 0;   /* calibration: what the app drew during one stroke */
+-static int last_vol_code = 0, last_vol_fd = -1, cur_rotation = 0, rot_off = 0, rot_events = 0; static double last_vol_t = 0, rot_checked = 0;   /* rot_events: E-Ink Settings reports ROTATION n, so no dumpsys is needed on a key press */
++static int last_vol_code = 0, last_vol_fd = -1, cur_rotation = 0, rot_off = 0, rot_events = 0; static double last_vol_t = 0, rot_checked = 0, rot_event_at = 0;   /* rot_events: E-Ink Settings reports ROTATION n, so no dumpsys is needed on a key press */
+ #define PANEL_ROT ((cur_rotation + rot_off) & 3)   /* the user's rotation in panel terms: the Palma's portrait UI sits a quarter turn on its landscape panel (panel x = UI y, panel y = 823 - UI x, measured 2026-11-20), rot_off 3 */
+ static int ui_height(void) { return (PANEL_ROT & 1) ? SCREEN_W : SCREEN_H; }   /* the user's screen height in panel pixels */
+@@ -2805,7 +2927,8 @@ static void *qcap_thread(void *arg) {
+                 /* the picture is in the user's orientation; the plane is the panel's (portrait): each row placed as
+                    detect_region places its blocks (90: panel x = W-1-y, panel y = x; 180: both mirrored; 270: panel x = y, panel y = H-1-x) */
+-                static unsigned char row[SCREEN_MAX * 4]; ok = 1;
++                static unsigned char row[SCREEN_MAX * 4]; ok = 1; int lg, lk = look_begin(&lg);
+                 for (unsigned y = 0; y < h && ok; y++) {
+                     if (fread(row, 1, (size_t)w * 4, f) != (size_t)w * 4) { ok = 0; break; }
++                    look_row(row, w, lk);
+                     if (rot == 0) memcpy(qcap_pix + (size_t)y * SCREEN_W * 4, row, (size_t)w * 4);
+                     else for (unsigned x = 0; x < w; x++) {
+@@ -2815,4 +2938,5 @@ static void *qcap_thread(void *arg) {
+                     }
+                 }
++                if (!look_same(lg)) ok = 0;   /* the contrast switched meanwhile: half a picture of each */
+             }
+         }
+@@ -2957,4 +3081,6 @@ static void ering_tick(void) { SECT("ering_tick");
+         if (r.flags & 128) {   /* the finder's box: see live_box_ok */
+             if (r.w && r.h && r.x < SCREEN_W && r.y < SCREEN_H) { lb_x = r.x; lb_y = r.y; lb_w = r.x + r.w > SCREEN_W ? SCREEN_W - r.x : r.w; lb_h = r.y + r.h > SCREEN_H ? SCREEN_H - r.y : r.h;
++                if (r.flags & 1) lb_still = 0; else if (r.flags & 2) lb_still = 1;
++                if (!live_box_ok) lb_grey = 1;   /* just opened: what is on the glass there is another screen, cleared by the first picture */
+                 live_box_ok = 1; fprintf(stderr, "epdbridge: live: the finder's box %d,%d %dx%d\n", lb_x, lb_y, lb_w, lb_h); }
+             continue;
+@@ -3044,5 +3170,5 @@ static int dry_pic_paint(void) {
+     if (ok) {
+         fb_sync(1, 1);
+-        for (unsigned y = 0; y < h; y++) memcpy(fb_map + (size_t)(dry_t + y) * fb_pitch + (size_t)dry_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4);
++        for (unsigned y = 0; y < h; y++) { memcpy(fb_map + (size_t)(dry_t + y) * fb_pitch + (size_t)dry_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4); look_row(fb_map + (size_t)(dry_t + y) * fb_pitch + (size_t)dry_l * 4, w, IS_PALMA && look_now); }
+         cache_flush_inval(fb_map + (size_t)dry_t * fb_pitch, (size_t)h * fb_pitch);
+         fb_sync(0, 1);
+@@ -3064,5 +3190,5 @@ static int ring_pic_paint(void) {
+     if (ok) {
+         fb_sync(1, 1);
+-        for (unsigned y = 0; y < h; y++) memcpy(fb_map + (size_t)(qreq_t + y) * fb_pitch + (size_t)qreq_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4);
++        for (unsigned y = 0; y < h; y++) { memcpy(fb_map + (size_t)(qreq_t + y) * fb_pitch + (size_t)qreq_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4); look_row(fb_map + (size_t)(qreq_t + y) * fb_pitch + (size_t)qreq_l * 4, w, IS_PALMA && look_now); }
+         cache_flush_inval(fb_map + (size_t)qreq_t * fb_pitch, (size_t)h * fb_pitch);
+         fb_sync(0, 1);
+@@ -3090,5 +3216,5 @@ static int dc_pic_paint(void) {
+     if (ok) {
+         fb_sync(1, 1);
+-        for (unsigned y = 0; y < h; y++) memcpy(fb_map + (size_t)(tp + y) * fb_pitch + (size_t)l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4);
++        for (unsigned y = 0; y < h; y++) { memcpy(fb_map + (size_t)(tp + y) * fb_pitch + (size_t)l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4); look_row(fb_map + (size_t)(tp + y) * fb_pitch + (size_t)l * 4, w, IS_PALMA && look_now); }
+         cache_flush_inval(fb_map + (size_t)tp * fb_pitch, (size_t)h * fb_pitch);
+         fb_sync(0, 1);
+@@ -3245,5 +3371,5 @@ static void ering_quality_tick(double t) { SECT("ering_quality_tick");
+     if (r == 0) {
+         ering_quality_sent++;
+-        if (live_mode && live_box_ok && (int)l + 24 < lb_x + lb_w && (int)(l + w) > lb_x + 24) { lb_grey = 1; if (full) live_box_cleans++; }
++        if (live_mode && live_box_ok && (int)l + 24 < lb_x + lb_w && (int)(l + w) > lb_x + 24) { lb_grey = 1; lb_hold_until = now() + (full ? 0.55 : 0.4); if (full) live_box_cleans++; }
+         if (full && qreq_scrub) { rc_l = (int)l; rc_t = (int)tp; rc_r = (int)(l + w) - 1; rc_b = (int)(tp + h) - 1; rc_at = t; }
+         if (qreq_hashed) { if (changed) qreq_by_change++; else qreq_by_cap++; }
+@@ -3402,7 +3528,9 @@ static void cut_set(int n) {
+     cut_now = n;
+ }
++static int stock_scroll; static double stock_scroll_lift;   /* the Palma's scrolling refresh, below */
+ static double stock_lift_at = 0;   /* the stock profile: when the last drag lifted (its fling may keep the drag window for 3 s) */
+ static void touch_end(double t) {
+     if (t_down && t_moved) stock_lift_at = t;
++    if (t_down && stock_scroll) { stock_scroll_lift = t; auto_scrolls++; }
+     /* A real drag just ended, so a post-scroll clean is owed. A tap is not a drag and must
+        not trigger one. This is the ONLY thing that arms the idle clean: arming it on "any
+@@ -3452,4 +3580,5 @@ static int touch_tick(double t) { SECT("touch_tick");
+             if (down && !t_down) {
+                 t_down = 1; t_moved = 0; touch_down_at = t; launcher_drag = 0; ld_far = 0;
++                stock_scroll = 0; stock_scroll_lift = 0;   /* a new contact: Boox's own scrolling refresh ends with the touch that stops the fling */
+                 scroll_a2 = 0;
+                 scroll_up = 0;
+@@ -3479,4 +3608,5 @@ static int touch_tick(double t) { SECT("touch_tick");
+                 if (type_down_low && (abs(sx - t_sx) > 48 || abs(sy - t_sy) > 48)) { type_down_low = 0; type_prev_at = 0; type_swipes++; }   /* a swipe (the app switcher from the gesture bar) is not a key: no typing paint, the switch gets its own clean (2026-10-26) */
+                 if (t_moved) t_vert = (PANEL_ROT & 1) ? abs(sx - t_sx) > abs(sy - t_sy) : abs(sy - t_sy) > abs(sx - t_sx);   /* panel axes turned into the user's: in landscape a list scroll moves along the panel's x */
++                if (IS_PALMA && !stock_scroll && t_moved && t_vert && (abs(sx - t_sx) > PALMA_SLOP || abs(sy - t_sy) > PALMA_SLOP) && (!t_edge || t_edge == 3) && !shade_open && !in_keyguard && !home_launcher(fg_pkg)) stock_scroll = 1;   /* a thumb at the side scrolls too (edge 3, up or down) */   /* Boox 4.2: past the touch slop, more up or down than sideways; not in its own home app, not in the system's windows */
+                 if (t_moved) {
+                     if (sx != t_lx || sy != t_ly) t_moved_at = t;
+@@ -4282,7 +4412,9 @@ static void apply_mode(int m);
+    and Auto, the experimental refresh's Fast and Auto under the same names. The stock profile does not govern a window in
+    one of them (stock_active): it runs on the file's own values with that style's mode and goal (stock_ours). */
+-enum { STOCK_HD = 0, STOCK_REGAL = 1, STOCK_SPEED = 2, STOCK_FAST = 3, STOCK_AUTO = 4, STOCK_UNSET = -1 };
+-static const char *stock_names[] = { "hd", "regal", "speed", "fast", "auto" };
+-#define STOCK_MODES ((int)(sizeof stock_names / sizeof *stock_names))
++/* The Palma (2026-12-27) offers our other choices beside them as well: Quality, Page by page ("calm") and, for one app, Web. Its default is
++   our Auto for every app; Regal, HD and Speed are Boox 4.2's own on this panel. */
++enum { STOCK_HD = 0, STOCK_REGAL = 1, STOCK_SPEED = 2, STOCK_FAST = 3, STOCK_AUTO = 4, STOCK_QUALITY = 5, STOCK_CALM = 6, STOCK_WEB = 7, STOCK_UNSET = -1 };
++static const char *stock_names[] = { "hd", "regal", "speed", "fast", "auto", "quality", "calm", "web" };
++#define STOCK_MODES (IS_PALMA ? 8 : 5)
+ static int cfg_refresh_experimental = 0;   /* 0 = stock (the default, also with no key), 1 = experimental */
+ static int cfg_stock_system = STOCK_HD, cfg_stock_other = STOCK_SPEED, cfg_stock_gc_taps = 20, cfg_stock_drag_speed = 1;
+@@ -4372,9 +4504,43 @@ static int stock_temp_holds(int same_app, int passing, int saved_then, int saved
+     return same_app ? saved_then == saved_now : passing;
+ }
++/* The Palma: a rule or a default that is the same for both classes needs no class, so an app is in its own mode from the
++   first moment, also before the settings app has written its list. */
++static int stock_resolve_palma(int cls, int rule, int sys_default, int other_default) {
++    if (rule >= 0) return rule;
++    if (cls == STOCK_CLASS_UNKNOWN && sys_default == other_default) return sys_default;
++    return stock_resolve(cls, rule, sys_default, other_default);
++}
++
++/* The Palma: is Boox 4.2's scrolling refresh on? It starts when a finger has moved past the touch slop, more up or down
++   than sideways, and ends one second after the lift, whatever the content still does (the 400 ms clamp then paints it in
++   greys). lift_ms 0 = never lifted since. */
++static int stock_scroll_on(int scrolling, int finger_down, long now_ms, long lift_ms) {
++    if (!scrolling) return 0;
++    return finger_down || (lift_ms && now_ms - lift_ms < STOCK_DRAG_HOLD_MS);
++}
++/* Our Auto on the Palma (2026-12-27, measured beside Boox's modes: Auto painted nothing for a whole scroll, 0.9 to 1.5 s).
++   A scroll is painted as Boox paints it, and the page goes back to greys as soon as it rests: 150 ms after the last change
++   once the finger is up, 350 ms while it is still down (a pause in the middle of a drag is not a rest). */
++static int auto_rested(int finger_down, long quiet_ms, long lifted_ms, long rest_ms) { return finger_down ? quiet_ms >= rest_ms + rest_ms / 2 : quiet_ms >= 150 && lifted_ms >= rest_ms; }   /* rest_ms 1000 from the lift is Boox's own wait (ScrollHelper.getExitDelay): a pause between two swipes leaves the page as it is */
++/* Still the same scroll: the finger is down, or lifted less than 3 s ago and the page is still running out. */
++static int auto_scrolling(int scrolling, int finger_down, long now_ms, long lift_ms) {
++    return scrolling && (finger_down || (lift_ms && now_ms - lift_ms < 3000));
++}
++/* The full clean: after that many scrolls, once the page has been left alone. 0 scrolls = never on its own. */
++static int auto_clean_due(int scrolls, int every, long idle_ms, long idle_need_ms) { return every > 0 && scrolls >= every && idle_ms >= idle_need_ms; }
+ /* HOSTTEST END stock_pure */
+ 
+ /* The stock profile at run time. */
++static int stock_scroll = 0;      /* the Palma: this contact (or the one just lifted) is a scroll, see stock_scroll_on */
++static double stock_scroll_lift = 0;
+ static int stock_forced = 0;      /* refresh_profile was set by epd.override (published, so Settings shows the profile in force) */
+ static int stock_cur = 0;         /* the front app's mode (STOCK_HD to STOCK_AUTO) */
++/* The camera's finder drives itself too (2026-12-27): it sent an order for every picture with the controller in its normal mode,
++   about 5 a second. In fast mode the controller follows the finder as it follows a video, with the drive chosen for video.
++   Key finder_fast 0 = as before. */
++static int cfg_finder_fast = 1;
++static int finder_fast(void) { return IS_PALMA && cfg_finder_fast && cfg_stock_fast && cfg_stock_drive && live_mode_now && live_box_ok && !lb_grey && !in_keyguard; }   /* lb_grey: the first picture over greys is one two-tone pass (DU) in the normal mode, the fast drive cannot clear them */
++static int palma_in_speed(void) { return stock_cur == STOCK_SPEED || finder_fast(); }
++static int cfg_stock_gate_ms = 20;   /* the Palma: the pause after a moving frame before the next may follow, in the stock modes and in our Auto's scroll. 20 gives 24 paints a second with a real finger, what Boox itself sends there; 40 gave 17 (2026-12-27) */
+ static int stock_taps = 0, stock_marks = 0;   /* qualifying releases counted, and the marks for the next settle */
+ static int stock_regal16 = 0;     /* key stock_regal16=1: Regal's record is 0x700a(1) + waveform 16, as 4.3.1; 0 (until the device probe
+@@ -4386,5 +4552,7 @@ static double stock_drag_frame_at = 0;   /* the last changed frame of a drag (or
+ static int stock_in_drag = 0;     /* HD/Regal inside the drag window at the last frame: painted live, so no 400 ms clamp */
+ static double stock_lift_at;   /* defined with touch_end */
+-static int stock_window_open(double t) {   /* the drag window: a finger dragging, or 1 s after the last changed frame, ending 3 s after the lift at most (R9.6) */
++static int stock_window_open(double t) {
++    if (IS_PALMA) return stock_scroll_on(stock_scroll, t_down, (long)(t * 1000), (long)(stock_scroll_lift * 1000));
++    /* the other device: */   /* the drag window: a finger dragging, or 1 s after the last changed frame, ending 3 s after the lift at most (R9.6) */
+     if (t_down && t_moved) return 1;
+     return stock_drag_frame_at > 0 && t - stock_drag_frame_at < STOCK_DRAG_HOLD_MS / 1000.0 && stock_lift_at > 0 && t - stock_lift_at < 3.0;
+@@ -4422,5 +4590,5 @@ static int stock_class(const char *pkg) {
+ }
+ static int stock_rule(const char *pkg) { for (int i = 0; i < n_stock_rules; i++) if (!strcmp(stock_rules[i].pkg, pkg)) return stock_rules[i].m; return STOCK_UNSET; }
+-static int stock_saved_mode(const char *pkg) { return stock_resolve(stock_class(pkg), stock_rule(pkg), cfg_stock_system, cfg_stock_other); }
++static int stock_saved_mode(const char *pkg) { return (IS_PALMA ? stock_resolve_palma : stock_resolve)(stock_class(pkg), stock_rule(pkg), cfg_stock_system, cfg_stock_other); }
+ /* The mode picked for now: STOCK_TEMP <package> <mode> from the Quick Panel. Memory only, one app at a time. */
+ static char stock_tmp_pkg[128] = ""; static int stock_tmp_mode = STOCK_UNSET, stock_tmp_saved = STOCK_UNSET;
+@@ -4440,5 +4608,5 @@ static void stock_refresh_fg(void) {
+         } else if (same) m = stock_tmp_mode;
+     }
+-    if (strcmp(stock_pkg, fg_pkg)) { snprintf(stock_pkg, sizeof stock_pkg, "%s", fg_pkg); stock_taps = 0; stock_marks = 0; stock_dark_page = 0; stock_drag_frame_at = 0; }   /* another app: its own count, no mark carried over */
++    if (strcmp(stock_pkg, fg_pkg)) { snprintf(stock_pkg, sizeof stock_pkg, "%s", fg_pkg); stock_taps = 0; stock_marks = 0; stock_dark_page = 0; stock_drag_frame_at = 0; stock_scroll = 0; stock_scroll_lift = 0; }   /* another app: its own count, no mark carried over */
+     if (m != stock_cur) { stock_cur = m; stock_marks = 0; state_write(); }   /* another mode: no Regal mark carries over; Settings shows the mode in force */
+ }
+@@ -4454,6 +4622,7 @@ static const char *over_pkg_arg(void) {
+    cleans (the reader), the Palma's camera finder, and dark windows (our dark theme, an app's Darkness), which keep every
+    part of today's dark handling. */
++static int stock_finder(void) { return IS_PALMA && fg_mode == MODE_LIVE && stock_rule(fg_pkg) == STOCK_UNSET && strcmp(stock_tmp_pkg, fg_pkg) != 0; }   /* the camera's finder keeps its own treatment unless the camera itself was given a mode */
+ static int stock_active(void) {
+-    return !cfg_refresh_experimental && stock_cur < STOCK_FAST && !in_keyguard && !own_ui && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !sys_dark_on() && cur_dark <= 0 && !cur_invert && !stock_dark_page && !dark_page_mode;
++    return !stock_finder() && !cfg_refresh_experimental && stock_cur < STOCK_FAST && !in_keyguard && !own_ui && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !sys_dark_on() && cur_dark <= 0 && !cur_invert && !stock_dark_page && !dark_page_mode;
+ }
+ /* Our Fast or Auto, chosen for the app in front under the stock profile (2026-12-15): the mode and the goal the experimental
+@@ -4462,12 +4631,28 @@ static int stock_active(void) {
+    (KOReader) in reading, as the experimental Auto does. */
+ static int stock_ours(void) {
+-    return !cfg_refresh_experimental && stock_cur >= STOCK_FAST && !in_keyguard && strcmp(fg_pkg, "com.bookedos.epdsettings") && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg);
++    return !stock_finder() && !cfg_refresh_experimental && stock_cur >= STOCK_FAST && !in_keyguard && strcmp(fg_pkg, "com.bookedos.epdsettings") && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg);
+ }
+-static int stock_ours_goal(void) { return !stock_ours() ? -1 : stock_cur == STOCK_FAST ? GOAL_SPEED : GOAL_AUTO; }
++static int stock_ours_goal(void) { return !stock_ours() ? -1 : stock_cur == STOCK_FAST ? GOAL_SPEED : stock_cur == STOCK_QUALITY || stock_cur == STOCK_CALM ? GOAL_QUALITY : GOAL_AUTO; }
+ static int stock_ours_mode(int m) {
+     if (!stock_ours()) return m;
+     if (stock_cur == STOCK_FAST) return MODE_A2;
++    if (stock_cur == STOCK_QUALITY) return MODE_QUALITY;
++    if (stock_cur == STOCK_WEB) return MODE_WEB;
++    if (stock_cur == STOCK_CALM) return stock_rule(fg_pkg) == STOCK_CALM || !strcmp(stock_tmp_pkg, fg_pkg) ? MODE_READING : MODE_REGAL;   /* an app's own: the reading treatment; the device's: settle only */
++    if (IS_PALMA && m == MODE_READING && stock_rule(fg_pkg) == STOCK_AUTO) m = MODE_FAST;   /* the app was given Auto itself: that replaces the reading treatment the image gives it */
+     return m == MODE_LIVE || m == MODE_READING ? m : browser_pkg(fg_pkg) ? MODE_WEB : MODE_FAST;
+ }
++/* The Palma: an app left in one of Boox's modes for one of ours. Boox leaves the fast mode's residue; ours clean it away on
++   the switch, as the file asks (clean_on_switch, which stock_pin holds at 0 while Boox's mode is in force). */
++static int stock_leaves_ours(const char *pkg);
++static int cfg_auto_rest_ms = 1000;   /* key auto_rest_ms: 150 = as before 2026-12-27, the greys back 0.4 s after the lift */
++static int cfg_auto_scroll = 1, cfg_auto_wave = 2, cfg_auto_every = 10;   /* keys auto_scroll (0 = Auto as before 2026-12-27), auto_wave (the greys after a scroll: 2 GC16; 1 DU for tests), auto_every (full clean after so many scrolls) */
++static int shade_open, drag_settle_fg;
++static int front_mode(void); static int front_reading(void) { return front_mode() == MODE_READING; }
++/* Does our own scrolling refresh govern the window in front? Auto, and Fast, which paints everything that moves the same way. */
++static int auto_scope(void) {
++    return IS_PALMA && cfg_auto_scroll && stock_ours() && (stock_cur == STOCK_AUTO || stock_cur == STOCK_FAST) && front_reading() == 0 && !own_ui && !shade_open
++        && !drag_settle_fg && !sys_dark_on() && !cur_invert && !stock_dark_page && !dark_page_mode;
++}
+ static int front_mode(void) { return stock_ours_mode(fg_mode); }   /* the mode in force for the window in front */
+ /* The stock profile's values for the experimental refresh behaviours (R2.1, R4.12). In force only while the stock profile
+@@ -4497,4 +4682,5 @@ static void stock_unpin(void) {
+     if (verbose) fprintf(stderr, "epdbridge: stock: %s keeps its own treatment, configured values in force\n", fg_pkg[0] ? fg_pkg : "this window");
+ }
++static int stock_leaves_ours(const char *pkg) { return IS_PALMA && stock_pinned && stock_saved_ok && stock_saved.on_switch == 1 && stock_saved_mode(pkg) >= STOCK_FAST; }
+ static void stock_pin(void) {
+     if (stock_pinned) return;
+@@ -4560,5 +4746,18 @@ static void parse_conf(const char *path) {
+             char *end = NULL; long num = strtol(vs, &end, 10); int isnum = *vs && end && !*end;
+             if (!strcmp(k, "refresh_profile")) { cfg_refresh_experimental = !strcmp(vs, "experimental"); if (strstr(path, "epd.override")) stock_forced = 1; }   /* anything else, stock */
++            else if (!strcmp(k, "stock_filter")) { if (isnum && num >= -1 && num <= 255) cfg_stock_filter = (int)num; }
++            else if (!strcmp(k, "stock_filter_level")) { if (isnum && num >= -1 && num <= 255) cfg_stock_filter_level = (int)num; }
++            else if (!strcmp(k, "stock_white")) { if (isnum && num >= 100 && num <= 255) cfg_stock_white = (int)num; }
++            else if (!strcmp(k, "stock_white_sys")) { if (isnum && num >= 100 && num <= 255) cfg_stock_white_sys = (int)num; }
++            else if (!strcmp(k, "stock_contrast")) { if (isnum && (num == 0 || (num >= 100 && num <= 600))) cfg_stock_contrast = (int)num; }
++            else if (!strcmp(k, "stock_contrast_sys")) { if (isnum && (num == 0 || (num >= 100 && num <= 600))) cfg_stock_contrast_sys = (int)num; }
++            else if (!strcmp(k, "finder_fast")) { if (isnum) cfg_finder_fast = num != 0; }
++            else if (!strcmp(k, "stock_variant")) { if (isnum && num >= 3 && num <= 5) cfg_stock_variant = (int)num; }
++            else if (!strcmp(k, "stock_variant_speed")) { if (isnum && num >= 3 && num <= 5) cfg_stock_variant_speed = (int)num; }
++            else if (!strcmp(k, "stock_drive")) { if (isnum) cfg_stock_drive = num != 0; }
++            else if (!strcmp(k, "stock_fast")) { if (isnum) cfg_stock_fast = num != 0; }
+             else if (!strcmp(k, "stock_regal16")) { if (isnum) stock_regal16 = num != 0; }
++            else if (!strcmp(k, "stock_turbo")) { if (isnum && num >= 0 && num <= 6) cfg_stock_turbo = (int)num; }
++            else if (!strcmp(k, "stock_gate_ms")) { if (isnum && num >= 20 && num <= 500) cfg_stock_gate_ms = (int)num; }
+             else if (!strcmp(k, "stock_system")) { int m = stock_from_name(vs); if (m != STOCK_UNSET) cfg_stock_system = m; }   /* every mode since 2026-12-15 (stock: HD, Speed) */
+             else if (!strcmp(k, "stock_other")) { int m = stock_from_name(vs); if (m != STOCK_UNSET) cfg_stock_other = m; }
+@@ -4853,4 +5052,8 @@ static void parse_conf(const char *path) {
+         else if (!strcmp(k, "live_dither")) cfg_live_dither = atoi(v) == 1;
+         else if (!strcmp(k, "palma_y1")) cfg_palma_y1 = atoi(v) == 1;
++        else if (!strcmp(k, "auto_rest_ms")) { int n = atoi(v); if (n >= 100 && n <= 3000) cfg_auto_rest_ms = n; }
++        else if (!strcmp(k, "auto_scroll")) cfg_auto_scroll = atoi(v) != 0;
++        else if (!strcmp(k, "auto_wave")) cfg_auto_wave = atoi(v) == 1 ? 1 : 2;
++        else if (!strcmp(k, "auto_every")) { cfg_auto_every = atoi(v); if (cfg_auto_every < 0) cfg_auto_every = 0; }
+         else if (!strcmp(k, "live_gate_ms")) { live_gate_ms = atoi(v); if (live_gate_ms < 40) live_gate_ms = 40; if (live_gate_ms > 500) live_gate_ms = 500; }   /* floor: A2 itself takes about 103 ms a pass */
+         else if (!strcmp(k, "web_gate_ms")) { web_gate_ms = atoi(v); if (web_gate_ms < 60) web_gate_ms = 60; if (web_gate_ms > 500) web_gate_ms = 500; }   /* floor: below the panel's own update time the driver stacks updates and locks */
+@@ -5007,7 +5210,10 @@ static void load_conf(void) {
+     n_enh_rules = 0; enh_default = ENH_OFF; enh_invert_default = 0; enh_gray_pct = 12; enh_dark_default = 0;
+     stock_forced = 0; stock_regal16 = 0; cfg_refresh_experimental = 0; cfg_stock_system = STOCK_HD; cfg_stock_other = STOCK_SPEED; cfg_stock_gc_taps = 20; cfg_stock_drag_speed = 1; n_stock_rules = 0;   /* removed keys: stock and its defaults */
++    cfg_stock_turbo = 5; cfg_stock_gate_ms = 20; cfg_auto_scroll = 1; cfg_auto_rest_ms = 1000; cfg_auto_wave = 2; cfg_auto_every = 10; cfg_stock_fast = 1; cfg_stock_drive = 1; cfg_stock_variant = 4; cfg_stock_variant_speed = 3; cfg_finder_fast = 1; cfg_stock_contrast = 125; cfg_stock_white = 235; cfg_stock_contrast_sys = 300; cfg_stock_white_sys = 150; cfg_stock_filter = 10; cfg_stock_filter_level = 128; __atomic_store_n(&palma_filter_sent, 0, __ATOMIC_RELEASE);
++    if (IS_PALMA) { cfg_stock_system = STOCK_AUTO; cfg_stock_other = STOCK_AUTO; stock_regal16 = 1; }   /* the Palma: Auto unless the file says otherwise; its panel has the separate Regal waveform (kernel table, STOCK-REFRESH.md) */
+     conf_manual = 0; if (path) parse_conf(path);
+     clean_manual = conf_manual;   /* the app's file alone: see clean_manual */
+     if (have_ovr) parse_conf(OVR_FILE);
++    if (IS_PALMA && !stock_forced) cfg_refresh_experimental = 0;   /* one list of refreshes on the Palma; an older file still says experimental */
+     /* a removed key means the default (daemon-rules.sh's "new" only removes the line). Set only for a key neither file
+        names, and only now: the state poller's thread reads the sleep timers' keys, and a default written before the
+@@ -5395,5 +5601,14 @@ static void handle_event(const char *line) {
+            setting made it. Idempotent, so the echo of our own Quick Panel commands is harmless. */
+         int a = atoi(ev + 12) ? 1 : 0;
+-        { char rc_[512]; snprintf(rc_, sizeof rc_, a ? "(/system/bin/dumpsys sensorservice enable; /system/bin/cmd window fixed-to-user-rotation default) >/dev/null 2>&1 &"
++        /* Palma: with Auto off only our own app is let near the sensors, the window manager is not. Auto turned back on made it
++           ask for the tilt before the "enable" below had run: refused, and it never asks twice, so the screen turned no more in
++           any app until the next sleep (2026-12-27). So: off waits a moment and looks again, and on checks that the window
++           manager is listening, and if not turns the setting off and on once (the short off is the one that waits, above). */
++        if (IS_PALMA) { static double kick_at = -100; int kick = a && now() - kick_at > 8; if (kick) kick_at = now(); char rc_[1400];
++            if (a) snprintf(rc_, sizeof rc_, "(/system/bin/dumpsys sensorservice enable; /system/bin/cmd window fixed-to-user-rotation default; %s) >/dev/null 2>&1 &", !kick ? ":" :
++                "/system/bin/sleep 1; if [ $(/system/bin/settings get system accelerometer_rotation) = 1 ] && /system/bin/dumpsys power | /system/bin/grep -q mWakefulness=Awake && ! /system/bin/dumpsys sensorservice | /system/bin/sed -n '/open event connections/,/Previous Reg/p' | /system/bin/grep -q WindowOrientationListener; then /system/bin/settings put system accelerometer_rotation 0; /system/bin/sleep 0.3; /system/bin/settings put system accelerometer_rotation 1; fi");
++            else snprintf(rc_, sizeof rc_, "(/system/bin/sleep 1.5; if [ $(/system/bin/settings get system accelerometer_rotation) = 0 ]; then /system/bin/cmd window fixed-to-user-rotation enabled; /system/bin/dumpsys sensorservice enable; /system/bin/dumpsys sensorservice restrict %s%s; fi) >/dev/null 2>&1 &", sensor_allow(), sensor_renew());
++            system(rc_); }
++        else { char rc_[512]; snprintf(rc_, sizeof rc_, a ? "(/system/bin/dumpsys sensorservice enable; /system/bin/cmd window fixed-to-user-rotation default) >/dev/null 2>&1 &"
+                  : "(/system/bin/cmd window fixed-to-user-rotation enabled; /system/bin/dumpsys sensorservice enable; /system/bin/dumpsys sensorservice restrict %s%s) >/dev/null 2>&1 &", sensor_allow(), sensor_renew()); system(rc_); }
+         fprintf(stderr, "epdbridge: auto-rotate %s (event): %s\n", a ? "on" : "off", a ? "sensor policy" : "absolute lock, sensors for the window manager only");
+@@ -5402,5 +5617,5 @@ static void handle_event(const char *line) {
+            this the only source was a window dump that runs after 120 s without events, i.e. never, so the whole-screen
+            repaint on rotation (09-19) never fired and every rotation-aware rule below read a stale value. */
+-        int r = atoi(ev + 9) & 3; rot_events = 1;
++        int r = atoi(ev + 9) & 3; rot_events = 1; rot_event_at = now();
+         /* want_full = 2: the event comes when the display turns, BEFORE the app has drawn in the new orientation; waiting for
+            its first frame (1 s at most) makes the whole-screen clean land on the new picture instead of flashing the old one */
+@@ -5597,5 +5812,5 @@ static void handle_event(const char *line) {
+         if (strcmp(pkg, fg_pkg) != 0 || m != fg_mode) {
+             if (fg_mode == MODE_LIVE && m != MODE_LIVE && !in_keyguard && !stock_pinned) want_clean = 1;   /* the finder's A2 residue: one clean on leaving it (under stock the rule was never in force) */
+-            if (fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && !in_keyguard && (clean_on_switch == 2 || (clean_on_switch == 1 && a2_ghost))) want_clean = 1;
++            if (fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && !in_keyguard && (clean_on_switch == 2 || ((clean_on_switch == 1 || stock_leaves_ours(pkg)) && a2_ghost))) want_clean = 1;
+             if (!strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg) != 0 && !(cfg_wake_clean && screen_off)) late_full_at = now() + 1.0;   /* leaving our page: the status and nav bars slide back in over ~0.65 s after the app's first paint */
+             if (strcmp(fg_pkg, "com.bookedos.epdsettings") && !strcmp(pkg, "com.bookedos.epdsettings")) switch_full_next = 1;   /* arriving on one of our pages: its first settled paint clears whatever was on the glass */
+@@ -6617,5 +6832,5 @@ static void *state_poller(void *a) {
+             pclose(f);
+             pthread_mutex_lock(&poll_m);
+-            memcpy(poll_fg0, b, sizeof b); memcpy(poll_fg1, b2, sizeof b2); poll_fg_fresh = 1; poll_fg_t0 = tp; if (rot >= 0) poll_rot = rot;
++            memcpy(poll_fg0, b, sizeof b); memcpy(poll_fg1, b2, sizeof b2); poll_fg_fresh = 1; poll_fg_t0 = tp; poll_rot = rot;   /* -1: this dump did not say */
+             pthread_mutex_unlock(&poll_m);
+         }
+@@ -6729,5 +6944,5 @@ static void foreground_tick(void) {
+        while Android had already turned (2026-09-18: "does not rotate after the first
+        rotation"). Any change of rotation is a whole-screen repaint and a fresh detector. */
+-    if (rot >= 0 && rot != cur_rotation) {
++    if (rot >= 0 && rot != cur_rotation && !(rot_event_at > 0 && t0 < rot_event_at)) {   /* a dump begun before the last ROTATION event tells an older turn (2026-12-27: a start in landscape kept it for good after the turn back, and no scroll was seen as one) */
+         fprintf(stderr, "epdbridge: display rotation %d -> %d: whole-screen repaint\n", cur_rotation, rot);
+         cur_rotation = rot; want_full = 1; have_prev = 0; rot_checked = now();
+@@ -6753,5 +6968,5 @@ static void foreground_tick(void) {
+     if (strcmp(pkg, fg_pkg) != 0 || m != fg_mode) {
+         if (fg_mode == MODE_LIVE && m != MODE_LIVE && !in_keyguard && !stock_pinned) want_clean = 1;   /* the finder's A2 residue: one clean on leaving it (under stock the rule was never in force) */
+-        if (!keyguard && !in_keyguard && fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && (clean_on_switch == 2 || (clean_on_switch == 1 && a2_ghost))) want_clean = 1;
++        if (!keyguard && !in_keyguard && fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && (clean_on_switch == 2 || ((clean_on_switch == 1 || stock_leaves_ours(pkg)) && a2_ghost))) want_clean = 1;
+         if (!strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg) != 0 && !(cfg_wake_clean && screen_off)) late_full_at = now() + 1.0;
+         snprintf(fg_pkg, sizeof fg_pkg, "%s", pkg); fg_mode = m; owned_apply(); apply_mode(m); eng_on_fg(now(), pkg); switch_quiet_until = now() + switch_quiet_ms / 1000.0;
+@@ -7006,4 +7221,29 @@ static void anim_off_tick(void) {
+ }
+ 
++/* The contrast SurfaceFlinger applies, kept on what the window in front wants: off for the camera's finder, dark windows and
++   the experimental refresh, which keep their own treatment. [again]: SurfaceFlinger may have restarted, or Android may have
++   written its own matrix; the same matrix twice draws nothing. */
++static double look_dark_at = 0;   /* the display was last off or asleep */
++static void look_tick(int again) {
++    if (!IS_PALMA || !sf_overlays_off) return;
++    static double retry = 0, page_at = 0; static int page_dark = 0; double t = now();
++    int pd = stock_dark_page || dark_page_mode;   /* a dark page: off at once, on again when none has been there for 2 s */
++    if (pd) { page_dark = 1; page_at = t; } else if (page_dark && t - page_at > 2.0) page_dark = 0;
++    int sys = !in_keyguard && stock_class(fg_pkg) == STOCK_CLASS_SYSTEM && light_sys_pkg(fg_pkg);   /* the home screen and the settings pages: text and lines, no pictures */
++    int slope = sys ? cfg_stock_contrast_sys : cfg_stock_contrast, white = sys ? cfg_stock_white_sys : cfg_stock_white;
++    int want = slope && !cfg_refresh_experimental && !stock_finder() && !sys_dark_on() && cur_dark <= 0 && !cur_invert && cur_enh == ENH_OFF && !page_dark ? slope * 1000 + white : 0;   /* both numbers in one: 300150 = slope 3.00, white from 150 */
++    if (in_keyguard && want && look_sent > 0 && t - look_dark_at < 1.5) return;   /* waking: no other look for the moment before the unlock, it would be the wake's first picture and a second repaint */
++    if ((want == look_sent && !(again && want)) || t < retry) return;
++    double k = slope / 100.0, off = 1.0 - k * white / 255.0, r = k * 0.299, g = k * 0.587, bl = k * 0.114; char cmd[400], b[256] = {0};
++    if (want) snprintf(cmd, sizeof cmd, "/system/bin/service call SurfaceFlinger 1015 i32 1 f %.4f f %.4f f %.4f f 0 f %.4f f %.4f f %.4f f 0 f %.4f f %.4f f %.4f f 0 f %.4f f %.4f f %.4f f 1 2>&1", r, r, r, g, g, g, bl, bl, bl, off, off, off);
++    else snprintf(cmd, sizeof cmd, "/system/bin/service call SurfaceFlinger 1015 i32 0 2>&1");
++    FILE *f = popen(cmd, "r"); if (!f) { retry = t + 2; return; }
++    fread(b, 1, sizeof b - 1, f); pclose(f);
++    if (!strstr(b, "Parcel(NULL)")) { retry = t + 2; static int bad; if (bad++ < 5) fprintf(stderr, "epdbridge: palma: contrast refused: %s\n", b); return; }
++    if (want == look_sent) return;
++    if (want) for (int i = 0; i < 256; i++) { double v = (i / 255.0 * k + off) * 255.0; look_lut[i] = v <= 0 ? 0 : v >= 255 ? 255 : (unsigned char)(v + 0.5); }
++    fprintf(stderr, "epdbridge: palma: contrast %d -> %d for %s\n", look_sent, want, fg_pkg);
++    look_sent = want; __atomic_store_n(&look_now, want, __ATOMIC_RELEASE); __atomic_add_fetch(&look_gen, 1, __ATOMIC_ACQ_REL);
++}
+ static void sf_overlays_tick(double t) { SECT("sf_overlays_tick");
+     /* SurfaceFlinger backdoor 1008 = disable HW overlays (client composition for all layers).
+@@ -7028,4 +7268,5 @@ static void sf_overlays_tick(double t) { SECT("sf_overlays_tick");
+     if (secure_recompose) { secure_recompose = 0; last_sf_try = t - 61.0; }   /* secure_guard: a fresh composition now, over any black picture painted in before the probe answered */
+     if (sf_overlays_off ? (t - last_sf_try < 60) : (t - last_sf_try < 2)) return;
++    if (IS_PALMA && sf_overlays_off && (t_down || t - last_frame < 1.0)) return;   /* two shell calls, 20 to 30 ms each: after the scroll */
+     last_sf_try = t;
+     sf_call_t0 = now();
+@@ -7038,4 +7279,5 @@ static void sf_overlays_tick(double t) { SECT("sf_overlays_tick");
+     if (!ok && sf_overlays_off) fprintf(stderr, "epdbridge: SurfaceFlinger overlay call failed: %s\n", b);
+     sf_overlays_off = ok;
++    look_tick(1);
+ }
+ 
+@@ -7059,5 +7301,5 @@ static void apply_mode(int m) {
+     m = stock_ours_mode(m);   /* our Fast or Auto chosen beside the stock modes */
+     web_mode = (m == MODE_WEB);
+-    live_mode = (m == MODE_LIVE); live_mode_now = live_mode; if (!live_mode) live_box_ok = lb_grey = 0;
++    live_mode = (m == MODE_LIVE); live_mode_now = live_mode; if (!live_mode) { live_box_ok = lb_grey = lb_still = 0; lb_hold_until = 0; }
+     switch (m) {
+     /* Measured 2026-09-06 (scripts/gsi/stress-matrix*.sh): the X waveform (4) locks the
+@@ -8012,4 +8254,6 @@ static double wave_gate(int wave) {
+     }
+     if (wave == WAVE_A2) return web_mode ? web_gate_ms / 1000.0 : 0.24;
++    if (auto_live_sending && wave == WAVE_A2_REAL) return cfg_stock_gate_ms / 1000.0;
++    if (IS_PALMA && stock_pinned) { if (wave == WAVE_A2_REAL) return cfg_stock_gate_ms / 1000.0; if (wave == STOCK_WAVE_AUTO || wave == STOCK_WAVE_REGAL_PLUS) return 0.48; }   /* 255 goes out as GC16 */
+     if (wave == WAVE_A2_REAL) return web_mode ? web_gate_ms / 1000.0 : (live_mode && live_box_ok) ? live_gate_ms / 1000.0 : 0.16;   /* the finder: one gate, live_gate_ms (stock sends ~25 a second in this waveform) */   /* 103 ms measured */
+     /* Regal measures 266 ms on this panel's own waveform file, not the 374 ms the old table claimed,
+@@ -8037,5 +8281,5 @@ static int refresh(int wave, int full) {
+     double t0 = now();
+     if (t0 < busy_until) return -2;             /* caller retries on a later tick */
+-    if (!full && bands > 1 && !(regions && (rw < SCREEN_W || rh < SCREEN_H))) {
++    if (!full && bands > 1 && !auto_live_sending && !(regions && (rw < SCREEN_W || rh < SCREEN_H))) {
+         /* strips: the driver diffs each strip against what the panel shows and finishes
+            unchanged strips at once, so only the strips with new pixels cost frames */
+@@ -8308,4 +8552,5 @@ static int plane_snapshot_new(unsigned char *dst) {
+     for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) memcpy(dst + (size_t)y * SCREEN_W * 4, fb_map + (size_t)y * fb_pitch, (size_t)SCREEN_W * 4);
+     fb_sync(0, 0);
++    if (look_now) for (size_t i = 0; i < np; i++) { unsigned char *p = dst + i * 4; p[3] = p[0]; }   /* for look_near: the plane is grey under a look, and this picture is the plane itself */
+     long d = 0;
+     for (size_t i = 0; i < np; i += 3) { const unsigned char *p = dst + i * 4; int l = (p[0] * 77 + p[1] * 151 + p[2] * 28) >> 8, e = l - light_ref[i]; if (e > 24 || e < -24) d++; }
+@@ -8432,4 +8677,20 @@ static int light_sys_send(double t, unsigned w, unsigned h, int picture_in) {
+ /* [keep]: the picture itself goes into sc_pix as detect_region keeps it, for sc_paint_box (main loop callers only:
+    the tap check's reference is taken on a thread and must not write it) */
++/* The kept screencap takes the plane's own pixel wherever the two are the same picture (look_near), and [blk], the block grid
++   made from it, is counted again: the grid is shared with the plane's own detector, so both must hold the plane's greys. */
++static void look_settle(unsigned char *blk) {
++    if (!IS_PALMA || !look_now || !sc_pix || !fb_map || !plot_fb() || fb_w < (unsigned)SCREEN_W || fb_h < (unsigned)SCREEN_H) return;
++    static unsigned sum[BW_MAX]; fb_sync(1, 0); ring_inval(fb_map, fb_pitch, 0, SCREEN_H);
++    for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) {
++        const unsigned char *pl = fb_map + (size_t)y * fb_pitch; unsigned char *sc = sc_pix + (size_t)y * SCREEN_W * 4;
++        if (y % BLK == 0) memset(sum, 0, sizeof sum);
++        for (unsigned x = 0; x < (unsigned)SCREEN_W; x++, pl += 4, sc += 4) {
++            if ((sc[0] != pl[0] || sc[1] != pl[1] || sc[2] != pl[2]) && look_near(pl, sc)) { sc[0] = pl[0]; sc[1] = pl[1]; sc[2] = pl[2]; }
++            sum[x / BLK] += sc[0] + sc[1] + sc[2];
++        }
++        if (blk && y % BLK == BLK - 1) for (unsigned bx = 0; bx < (unsigned)BW; bx++) blk[(y / BLK) * BW + bx] = (unsigned char)(sum[bx] / (BLK * BLK * 3));
++    }
++    fb_sync(0, 0);
++}
+ static int screencap_grid2(unsigned char *out, int keep);
+ static int screencap_grid(unsigned char *out) { return screencap_grid2(out, 0); }
+@@ -8439,5 +8700,5 @@ static int screencap_grid2(unsigned char *out, int keep) { SECT("screencap_grid2
+         if (!sc_pix) sc_pix = malloc((size_t)SCREEN_W * SCREEN_H * 4);
+         if (!sc_pix) return 0;
+-        memcpy(sc_pix, qcap_pix, (size_t)SCREEN_W * SCREEN_H * 4); sc_pix_ok = 1; sc_pix_at = qcap_at;
++        memcpy(sc_pix, qcap_pix, (size_t)SCREEN_W * SCREEN_H * 4); sc_pix_ok = 1; sc_pix_at = qcap_at; look_settle(NULL);
+         memset(out, 0, (size_t)BW * BH);
+         for (unsigned by = 0; by < (unsigned)BH; by++) for (unsigned bx = 0; bx < (unsigned)BW; bx++) {
+@@ -8457,4 +8718,5 @@ static int screencap_grid2(unsigned char *out, int keep) { SECT("screencap_grid2
+     if (land && !(rot & 1)) { pclose(f); return 0; }
+     if (!land && (rot & 1)) rot = 0;
++    int lg, lk = look_begin(&lg);
+     unsigned char row[SCREEN_MAX * 4]; unsigned sum[SCREEN_MAX / BLK];   /* on the caller's stack: the tap check's reference is taken on a thread of its own */
+     unsigned wl = w / BLK;
+@@ -8463,4 +8725,5 @@ static int screencap_grid2(unsigned char *out, int keep) { SECT("screencap_grid2
+     for (unsigned y = 0; y < h; y++) {
+         if (fread(row, 1, w * 4, f) != w * 4) break;
++        look_row(row, w, lk);
+         if (keep && sc_pix) {
+             if (rot == 0) memcpy(sc_pix + (size_t)y * SCREEN_W * 4, row, (size_t)SCREEN_W * 4);
+@@ -8478,4 +8741,6 @@ static int screencap_grid2(unsigned char *out, int keep) { SECT("screencap_grid2
+     }
+     pclose(f);
++    if (!look_same(lg)) { if (keep) sc_pix_ok = 0; return 0; }
++    if (keep && sc_pix && sc_pix_ok) look_settle(NULL);
+     return 1;
+ }
+@@ -8533,10 +8798,10 @@ static long sc_paint_from_box(const unsigned char *src_pix, unsigned l, unsigned
+     if (l + w > (unsigned)SCREEN_W) w = SCREEN_W - l; if (t + h > (unsigned)SCREEN_H) h = SCREEN_H - t;
+     if (w == 0 || h == 0) return 0;
+-    long n = 0; unsigned x0 = l + w, y0 = t + h, x1 = l, y1 = t;
++    long n = 0; unsigned x0 = l + w, y0 = t + h, x1 = l, y1 = t; const int look_on = IS_PALMA && __atomic_load_n(&look_now, __ATOMIC_ACQUIRE);
+     fb_sync(1, 1); cache_flush_inval(fb_map + (size_t)t * fb_pitch, (size_t)h * fb_pitch);
+     for (unsigned y = t; y < t + h; y++) {
+         unsigned char *row = fb_map + (size_t)y * fb_pitch + (size_t)l * 4; const unsigned char *src = src_pix + ((size_t)y * SCREEN_W + l) * 4;
+         for (unsigned x = l; x < l + w; x++, row += 4, src += 4) {
+-            if (row[0] != src[0] || row[1] != src[1] || row[2] != src[2]) { row[0] = src[0]; row[1] = src[1]; row[2] = src[2]; row[3] = 255; n++; if (x < x0) x0 = x; if (x + 1 > x1) x1 = x + 1; if (y < y0) y0 = y; if (y + 1 > y1) y1 = y + 1; }
++            if (px_differ(row, src, look_on)) { row[0] = src[0]; row[1] = src[1]; row[2] = src[2]; row[3] = 255; n++; if (x < x0) x0 = x; if (x + 1 > x1) x1 = x + 1; if (y < y0) y0 = y; if (y + 1 > y1) y1 = y + 1; }
+         }
+     }
+@@ -8593,4 +8858,5 @@ static int detect_region(void) { SECT("detect_region");
+     if (land && !(rot & 1)) { pclose(f); return 1; }
+     if (!land && (rot & 1)) rot = 0;   /* a portrait picture with a stale odd rotation: the display is upright */
++    int lg, lk = look_begin(&lg);
+     static unsigned char row[SCREEN_MAX * 4]; static unsigned sum[BH_MAX];
+     unsigned wl = w / BLK;
+@@ -8603,4 +8869,5 @@ static int detect_region(void) { SECT("detect_region");
+     for (unsigned y = 0; y < h; y++) {
+         if (fread(row, 1, w * 4, f) != w * 4) break;
++        look_row(row, w, lk);
+         if (sc_pix) {
+             if (rot == 0) memcpy(sc_pix + (size_t)y * SCREEN_W * 4, row, (size_t)SCREEN_W * 4);
+@@ -8619,4 +8886,6 @@ static int detect_region(void) { SECT("detect_region");
+     pclose(f);
+     fb_sync(0, 0);
++    if (!look_same(lg)) { sc_pix_ok = 0; return 1; }
++    if (sc_pix_ok) look_settle(cur_blk);
+     return detect_region_tail(t0);
+ }
+@@ -8635,4 +8904,5 @@ static int detect_region_from(const unsigned char *pix, double at) { SECT("detec
+         if (y % BLK == BLK - 1) for (unsigned lx = 0; lx < (unsigned)BW; lx++) cur_blk[(y / BLK) * BW + lx] = (unsigned char)(sum[lx] / (BLK * BLK * 3));
+     }
++    if (sc_pix_ok) look_settle(cur_blk);
+     return detect_region_tail(at);
+ }
+@@ -9657,5 +9927,5 @@ static int stock_union_send(double t0) {
+     if (ur == 0) {
+         a2_dirty = 0; a2_first_at = 0; ux0 = -1; stock_union_full = 0; stock_union_due = 0; stock_union_hold = 0; pending = 0;
+-        { double g = t0 + ((long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.3 : 0.48); if (g > busy_until) busy_until = g; }   /* never shorter than the gate refresh_rect set (a promoted tap clean's, R13.2) */
++        { double g = (IS_PALMA ? now() : t0) + (IS_PALMA && stock_pinned && stock_cur == STOCK_SPEED ? wave_gate(WAVE_A2_REAL) : (long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.3 : 0.48); if (g > busy_until) busy_until = g; }   /* never shorter than the gate refresh_rect set (a promoted tap clean's, R13.2) */
+         if (cfg_sc_recheck) { sc_check_last = 0; sc_recheck_at = t0; }   /* the screenshot check owed after the union */
+         stock_union_hold = 0;   /* the held union went out */
+@@ -10779,5 +11049,11 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
+     if (deep_trim) { cut_set(cfg_deep_cut); cut_restore_at = now() + wave_ms(WAVE_DEEP_GC) / 1000.0 + 0.25; deep_cuts++; }   /* put back once the pass is driven (the driver reads it as it drives) */
+     else if (cut_restore_at > 0 && !pen_down && !PLOTTER_OWNS && !cut_live_send) { cut_set(cfg_cut_normal); cut_restore_at = 0; }   /* another update before then: every frame for it */
+-    double ti0 = now(); int r = eng_ioctl_update(&u); status_forget(); ring_ms[1] = (now() - ti0) * 1000;   /* the driver copies the frame during the ioctl */
++    if (IS_PALMA) palma_turbo(ebc, cfg_stock_turbo > 0 && stock_pinned && stock_cur == STOCK_SPEED ? cfg_stock_turbo : 0);
++    if (auto_live_sending && !dark_wave && !full) { u.waveform_mode = STOCK_WAVE_A2; u.flags = STOCK_FLAG_DITHER; u.temp = STOCK_TEMP; }   /* Boox's own record for a moving frame */
++    if (auto_settling && !dark_wave && !full) { u.waveform_mode = (unsigned)cfg_auto_wave; u.flags = 0; u.temp = STOCK_TEMP; }
++    palma_stock_rec = (stock_on || auto_live_sending || auto_settling || (finder_fast() && u.waveform_mode == WAVE_A2_REAL)) && !dark_wave;
++    if (IS_PALMA) palma_fast(ebc, palma_stock_rec && u.waveform_mode == STOCK_WAVE_A2 && !full);
++    double ti0 = now(); int self = IS_PALMA && cfg_stock_drive && palma_fast_now == 1 && palma_variant_sent > 0 && palma_stock_rec && u.waveform_mode == STOCK_WAVE_A2 && !full;   /* the controller is following the picture already */
++    int r = self ? 0 : eng_ioctl_update(&u); if (self) palma_self++; palma_stock_rec = 0; status_forget(); ring_ms[1] = (now() - ti0) * 1000;   /* the driver copies the frame during the ioctl */
+     if (stock_on) {   /* the record as the driver got it (R4.19: the trace the device check reads), and the marks spent once accepted */
+         if (r == 0 && ss.consumes) { if (stock_marks & STOCK_NEXT_GC16) stock_cleans++; stock_marks = 0; }
+@@ -10880,4 +11156,5 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
+     if (!pen_down && !full && regions && (long)u.width * u.height < (long)SCREEN_W * SCREEN_H / 4) gate *= 0.5;   /* never while writing: a stroke redraws the same small area over and over, so a halved gate collides with the update still driving it */
+     if (full && (long)u.width * u.height >= (long)SCREEN_W * SCREEN_H / 2) gate = wave == WAVE_GLD16 ? 0.7 : 1.3;   /* a whole-screen full-mode pass takes longer; an update on top of it stuck the controller. The dark-mode update is 29 frames (0.35 s) plus the supply-off wait: 0.7 keeps the margin without holding the next page turn a second (2026-09-29) */
++    if (r == 0 && full && (long)u.width * u.height >= (long)SCREEN_W * SCREEN_H * 7 / 10) auto_scrolls = 0;   /* most of the screen just had its full clean */
+     if (r == 0 && (!width || (stock_on && ss.whole))) busy_until = t0 + gate;
+     if (r == 0 && stock_on && ss.whole) { stock_gate_floor = now() + gate; if (busy_until < stock_gate_floor) busy_until = stock_gate_floor; }   /* from the send, not the entry; no caller's own gate may end it sooner (R14.1, R16.4) */   /* strips set the gate once, in refresh(); a send stock promoted to the whole-screen tap clean takes that clean's gate whoever called (R13.2) */
+@@ -10909,5 +11186,5 @@ static int refresh_union_full_(int only_two_tone) {
+     if (t0 < busy_until) return -2;
+     int r = refresh_rect(ub, 1, l, t, w, h);
+-    if (r == 0) { ux0 = -1; gx0 = -1; qx0 = -1; a2_ghost = 0; a2_first_at = 0; scrolled_since_clean = 0; busy_until = t0 + ((long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.3 : (long)w * h >= (long)SCREEN_W * SCREEN_H / 2 ? 1.3 : 0.48); }
++    if (r == 0) { ux0 = -1; gx0 = -1; qx0 = -1; a2_ghost = 0; a2_first_at = 0; scrolled_since_clean = 0; auto_scrolls = 0; busy_until = t0 + ((long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.3 : (long)w * h >= (long)SCREEN_W * SCREEN_H / 2 ? 1.3 : 0.48); }
+     return r;
+ }
+@@ -11694,4 +11971,5 @@ int main(int argc, char **argv) {
+     while (!stop) {
+         loop_pass++;
++        if (palma_fast_now == 1 && !(stock_pinned && stock_cur == STOCK_SPEED) && !t_down && !screen_off && !sleeping && now() - palma_fast_at > 3.0) palma_fast(ebc, 0);   /* nothing moves any more and no greys were owed: never left in fast mode. Not with the display off: the controller sleeps then, the order would be lost, and the driver, which believes it was taken, puts the old mode back at the wake and ignores the next order (review 2026-12-27) */
+         { double lt = now(); if (loop_prev > 0) { loop_add(lt - loop_prev); double ms = (lt - loop_prev) * 1000; if (loop_prev < last_frame) { sect_worst_ms = 0; sect_worst = "-"; } if (ms > sect_worst_ms) { sect_worst_ms = ms; sect_worst = sect_last; sect_worst_at = lt; } } loop_prev = lt; sect_last = "loop"; }
+         int changed = 0;
+@@ -11862,7 +12140,11 @@ int main(int argc, char **argv) {
+                 /* the drag window runs from the last changed frame of the drag, the fling after the lift included (R4.17) */
+                 if (last_frame > stock_drag_frame_at && ((t_down && t_moved) || (stock_drag_frame_at > 0 && last_frame - stock_drag_frame_at < STOCK_DRAG_HOLD_MS / 1000.0 && stock_lift_at > 0 && last_frame - stock_lift_at < 3.0))) stock_drag_frame_at = last_frame;   /* a fling extends it for 3 s after the lift at most (an endless animation is not a fling) */
+-                live_now = stock_live_now = stock_live(stock_cur, cfg_stock_drag_speed, t_down && t_moved, (long)(t * 1000), stock_window_open(t) ? (long)(stock_drag_frame_at * 1000) : 0);
++                live_now = stock_live_now = stock_live(stock_cur, cfg_stock_drag_speed, IS_PALMA ? stock_window_open(t) : t_down && t_moved, (long)(t * 1000), !IS_PALMA && stock_window_open(t) ? (long)(stock_drag_frame_at * 1000) : 0);
+             }
+             stock_in_drag = stock_live_now && stock_cur != STOCK_SPEED;
++            int auto_live_now = 0;   /* our Auto (a scroll) or Fast (anything that moves, but not a letter being typed: that would switch the fast mode at every pause between two keys) on the Palma */
++            if (!stock_active() && booted && !pen_down && !launcher_drag && !own_live && !live_mode && auto_scope())
++                auto_live_now = (stock_cur == STOCK_FAST && burst > 1 && !((kb_file >= 0 ? kb_file : ime_was_up) && type_down_low && t - type_down_at < 2.0)) || auto_scrolling(stock_scroll, t_down, (long)(t * 1000), (long)(stock_scroll_lift * 1000));
++            if (auto_live_now) live_now = 1;
+             if (booted && t < switch_quiet_until && (burst < anim_frames || !finger_motion(t))) live_now = 0;   /* a new app's first paint goes out settled, in quality, once; a finger already scrolling it goes through */
+             if (launcher_drag && booted && !pen_down) live_now = 1;   /* launcher_drag: the drag is painted as it goes */
+@@ -11873,4 +12155,6 @@ int main(int argc, char **argv) {
+             if (list_motion && cfg_cut_live > 0 && live_every > wave_ms(WAVE_A2_REAL) / 1000.0)   /* the faster pace only with trimmed passes (cut_live): untrimmed A2 takes ~405 ms */
+                 live_every = wave_ms(WAVE_A2_REAL) / 1000.0;
++            if (auto_live_now) live_every = cfg_stock_gate_ms / 1000.0;
++            if (IS_PALMA && cfg_stock_drive && palma_fast_now == 1 && palma_variant_sent > 0 && (stock_live_now || auto_live_now || finder_fast()) && live_every < 0.25) live_every = 0.25;   /* the controller follows the picture itself: comparing every frame of a video took 60 % of a core for nothing */
+             if (own_live) live_every = 0.05;   /* a slider thumb: the waveform gate is the only pace */
+             if (pen_down) {
+@@ -11897,5 +12181,5 @@ int main(int argc, char **argv) {
+                 if (pen_down && !have) dbg_noregion++;
+                 if (have && live_mode && live_box_ok && !in_keyguard) {
+-                    if (finder_asked()) { last_live = t; have = 0; }   /* the held picture is on its way as a clean */
++                    if (finder_asked() || lb_still || t < lb_hold_until) { last_live = t; have = 0; }   /* the held picture is on its way as a clean */
+                     else if (rx < lb_x + lb_w && rx + rw > lb_x && ry < lb_y + lb_h && ry + rh > lb_y) { rx = lb_x; ry = lb_y; rw = lb_w; rh = lb_h; live_box_paints++; }
+                     else { last_live = t; have = 0; }   /* only the controls changed: the settle paints them in greys */
+@@ -11919,5 +12203,5 @@ int main(int argc, char **argv) {
+                        keeps GC16, and MODE_A2 keeps DU because that is what that mode is for. */
+                     int wave = small ? wave_small : (live_updates ? wave_live : wave_small);
+-                    if (stock_live_now) wave = STOCK_WAVE_A2;   /* stock: Speed, and HD/Regal while dragging, are A2 with the dither flag */
++                    if (stock_live_now || auto_live_now) wave = STOCK_WAVE_A2;   /* stock: Speed, and HD/Regal while dragging, are A2 with the dither flag */
+                     if (own_live && (long)rw * rh >= (long)SCREEN_W * SCREEN_H / 16) { last_live = t; goto own_skip; }   /* 1/6 let a finger scroll of the settings list through as a stream of 1200x152 Regal bands, and those are what ghosted the page (2026-09-17); a slider thumb or a tile is well under 1/16 */   /* too big for a live paint on our page: the settle takes it */
+                     if (own_live) wave = WAVE_REGAL;   /* the thumb: Regal, 266 ms, leaves no two-tone residue (A2 here set a2_ghost and every foreground poll answered with a whole-screen clean) */
+@@ -11931,5 +12215,5 @@ int main(int argc, char **argv) {
+                        two-tone (A2) are left alone. */
+                     int finder_live = live_mode && live_box_ok && !in_keyguard;   /* the finder moves with no finger on the glass: never swapped for the settle waveform (test systems 34 and 35 painted it in GC16, about 2 a second, each frame fading over the last) */
+-                    if (booted && wave_two_tone(wave) && !pen_down && !finger_motion(t) && !own_live && !wave_two_tone(wave_small) && !stock_live_now && !finder_live) wave = wave_small;   /* stock: the drag window (fling included) is stock_live's to decide */
++                    if (booted && wave_two_tone(wave) && !pen_down && !finger_motion(t) && !own_live && !wave_two_tone(wave_small) && !stock_live_now && !auto_live_now && !finder_live) wave = wave_small;   /* stock: the drag window (fling included) is stock_live's to decide */
+                     /* A transition with no finger on the glass (the app drawer sliding up, an activity
+                        opening, a fling coming to rest) used to be painted mid-way and again at rest: the
+@@ -11963,5 +12247,7 @@ int main(int argc, char **argv) {
+                     if (cfg_cut_live > 0 && list_motion && wave == WAVE_A2_REAL && !pen_down) { cut_set(cfg_cut_live); cut_restore_at = now() + 0.3; cut_live_send = 1; }   /* cut_live: see its declaration */
+                     if (finder_live && lb_grey) wave = WAVE_A2;   /* from greys: DU once */
+-                    int lrc = refresh(wave, 0); cut_live_send = 0;
++                    auto_live_sending = auto_live_now && wave == STOCK_WAVE_A2;
++                    int lrc = refresh(wave, 0); cut_live_send = 0; if (auto_live_sending && lrc == 0) auto_lives++; if (IS_PALMA && lrc == 0 && (stock_live_now || auto_live_now) && wave == STOCK_WAVE_A2) auto_live_at = now();
++                    auto_live_sending = 0;
+                     if (finder_live && lrc == 0) lb_grey = 0;
+                     if (lt) { live_trace_at = t; fprintf(stderr, "epdbridge: live: frame %d at +%.0f ms of the burst, painted wave %d rect %u,%u %ux%u rc %d\n", burst, (t - burst_t0) * 1000, wave, rx, ry, rw, rh, lrc); }
+@@ -12396,4 +12682,5 @@ int main(int argc, char **argv) {
+         }
+         int never_settles = dirty && burst_t0 > 0 && t - burst_t0 > 1.2 && !t_down && !pen_down && !finger_motion(t);
++        if (never_settles && auto_scope() && (stock_cur == STOCK_FAST || auto_scrolling(stock_scroll, t_down, (long)(t * 1000), (long)(stock_scroll_lift * 1000)))) never_settles = 0;   /* painted as it moves: no grey pass in the middle of a fling, or of what Fast plays */
+         /* type_live (2026-10-08, asked: "typing text doesn't show until end user is finished typing, can't be like that").
+            Each key draws its press, the field and the suggestions, and the next key comes before settle_ms of quiet, so a
+@@ -12442,5 +12729,5 @@ int main(int argc, char **argv) {
+         int early_want = (!pending && (!plane_trusted() || t - sc_check_last > cfg_sc_trust_s)) || (!plane_trusted() && sys_dark_on() && !own_ui && plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 60))
+             || (cfg_light_sys && !night_theme_now() && !own_ui && light_scope_now(t) && light_big(rw, rh, SCREEN_W, SCREEN_H));   /* the settle will need a picture: the cross-check, the dark paint-in, the light clean's */
+-        if (cfg_early_cap && !(live_mode && live_box_ok) && dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && !in_keyguard && !t_down && !pen_down && early_want && qreq_l < 0
++        if (cfg_early_cap && !(a2_dirty && auto_scope()) && !(live_mode && live_box_ok) && dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && !in_keyguard && !t_down && !pen_down && early_want && qreq_l < 0
+             && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !screen_off && !sleeping && t - last_frame >= 0.05 && t - last_frame <= settle_ms / 1000.0
+             && early_cap_frame < last_frame && __atomic_load_n(&qcap_state, __ATOMIC_ACQUIRE) != 1 && (own_ui || t - sc_check_last > 1.0)
+@@ -12473,4 +12760,10 @@ int main(int argc, char **argv) {
+         /* stock: HD and Regal stay in Speed until the drag window ends (1 s after the last changed frame, as 4.3.1), so no
+            quality settle and no tap clean inside it, gap or not (R7.7) */
++        if (a2_dirty && auto_scope() && stock_scroll && !never_settles) sg_quiet = auto_rested(t_down, (long)((t - last_frame) * 1000), stock_scroll_lift > 0 ? (long)((t - stock_scroll_lift) * 1000) : 100000, cfg_auto_rest_ms);
++        /* a second swipe or a hold within the second after a scroll: the greys wait as they do for the first, or they came at the
++           touch and held the new scroll up for half a second */
++        else if (IS_PALMA && a2_dirty && auto_scope() && t_down && auto_live_at > 0 && touch_down_at - auto_live_at < 1.5 && !never_settles) sg_quiet = t - fmax(last_frame, touch_down_at) > cfg_auto_rest_ms / 1000.0;
++        /* Speed with the controller following the picture: a video's own pauses between frames are no rest */
++        if (IS_PALMA && cfg_stock_drive && palma_fast_now == 1 && palma_variant_sent > 0 && stock_active() && stock_cur == STOCK_SPEED && !in_keyguard && !never_settles) sg_quiet = t - last_frame > 0.25;
+         if (stock_in_drag && stock_active() && stock_window_open(t)) sg_quiet = 0;   /* never_settles too: the window is bounded (3 s after the lift) */
+         if (live_mode && live_box_ok && !in_keyguard && (lb_grey || t - last_frame < 0.4)) sg_quiet = 0;   /* the finder held still is painted already (the camera asks for its controls itself); still moving: no grey settle between two of its frames (settle_ms is 100, a camera frame can take that long) */
+@@ -12513,5 +12806,5 @@ int main(int argc, char **argv) {
+             int hands_off = !t_down && t - t_last_ev > 0.5 && !pen_down;
+             if (clean_manual) switch_full_next = 0;   /* the new screen is painted, not cleaned */
+-            int cleanup_due = !clean_manual && a2_dirty && (a2_full || burst >= burst_full) && !ink_recent && !live_mode && !stock_active();   /* stock: Speed has no cleanup, 4.3.1 has none */   /* the live finder: no clean while framing (camera plan) */
++            int cleanup_due = !clean_manual && a2_dirty && (a2_full || burst >= burst_full) && !ink_recent && !live_mode && !stock_active() && !auto_scope();   /* our Auto: a long scroll is settled, not flashed (auto_every) */   /* stock: Speed has no cleanup, 4.3.1 has none */   /* the live finder: no clean while framing (camera plan) */
+             /* How often a full clean runs when the mode leaves no two-tone residue to trigger one.
+                cleanup_due above needs a2_dirty, and only wave_two_tone() = {DU, A2} ever sets that, so
+@@ -12571,5 +12864,10 @@ int main(int argc, char **argv) {
+                 else {
+                 unsigned l = ux0, t = uy0, w = ux1 - ux0 + 1, h = uy1 - uy0 + 1; double t0 = now();
+-                if (refresh_rect(wave_small, 0, l, t, w, h) == 0) { a2_dirty = 0; a2_first_at = 0; ux0 = -1; busy_until = t0 + ((long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.3 : 0.48); }
++                auto_settling = auto_scope() && (wave_small == WAVE_GC16 || stock_cur == STOCK_FAST); if (auto_settling && regions) { merged = 1; if (detect_merge()) { union_add(rx, ry, rw, rh); l = ux0; t = uy0; w = ux1 - ux0 + 1; h = uy1 - uy0 + 1; } }   /* the last frame may have changed what no moving paint covered */
++                if (refresh_rect(auto_settling ? WAVE_GC16 : wave_small, 0, l, t, w, h) == 0) { a2_dirty = 0; a2_first_at = 0; ux0 = -1; busy_until = (IS_PALMA ? now() : t0) + (!auto_settling && (long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.3 : 0.48);
++                    if (auto_settling) { pending = 0; scrolled_since_clean = 0; if (cfg_sc_recheck) { sc_check_last = 0; sc_recheck_at = t0; }   /* the screenshot check, after the greys instead of before them */
++                         auto_settles++; if (auto_scrolls < 3) { a2_ghost = 0; gx0 = -1; } } }   /* a scroll or two leave nothing a new screen would need a flash for */
++                else if (auto_settling) { finish_retry = 1; if (busy_until < t0 + 0.05) busy_until = t0 + 0.05; }   /* refused: tried again, the page never stays black and white */
++                auto_settling = 0;
+                 }
+                 if (regions && !merged) detect_region();
+@@ -12730,5 +13028,5 @@ int main(int argc, char **argv) {
+         }
+         if (TICK_DUE(8, 0) && cfg_conf_quick) { struct stat qs; if (stat(APP_CONF, &qs) == 0 && (qs.st_mtime != conf_mtime || (long)qs.st_mtim.tv_nsec != conf_mtime_ns || qs.st_size != conf_size)) load_conf(); }
+-        if (TICK_DUE(8, 0)) { boot_completed(t); frontlight_tick(); charger_tick(t); sf_overlays_tick(t);   /* about every 100 ms */
++        if (TICK_DUE(8, 0)) { boot_completed(t); frontlight_tick(); charger_tick(t); sf_overlays_tick(t); if (!screen_off && !sleeping) look_tick(0); else look_dark_at = t;   /* about every 100 ms */
+             static int fb_dump_done = 0;
+             if (cfg_fb_dump != fb_dump_done) {
+@@ -12851,4 +13149,10 @@ int main(int argc, char **argv) {
+             int idle_clean_due = !clean_manual && idle_clean_s > 0 && !ink_recent && !live_mode && scrolled_since_clean
+                                  && (a2_ghost || ux0 >= 0) && t - last_frame > idle_clean_s;
++            int auto_overdue = 0;   /* a page that never stops drawing (a ticker, an advert) still gets its clean, later */
++            if (auto_scope() && !(stock_cur == STOCK_FAST && idle_clean_due)) {   /* the page left alone: no finger and nothing scrolled; the app may well keep drawing (Chrome: a frame a second) */
++                double since = t - fmax(fmax(t_last_ev, auto_live_at), stock_scroll_lift);
++                idle_clean_due = !clean_manual && idle_clean_s > 0 && !ink_recent && !live_mode && !t_down && auto_clean_due(auto_scrolls, cfg_auto_every, (long)(since * 1000), idle_clean_s * 1000L);
++                auto_overdue = idle_clean_due && since > idle_clean_s * 3.0;
++            }
+             if (finish_scroll) idle_clean_due = 0;   /* the gated settle owns this request */
+             /* A pending whole-screen repaint (a rotation, an unlock, a Refresh press) waited for 0.4 s without frames, and an
+@@ -12874,5 +13178,5 @@ int main(int argc, char **argv) {
+           } }
+         int wake_now = wake_flash && want_full == 1 && !ink_recent && !STROKING && !screen_off && !sleeping;   /* wake_clean: the woken screen has drawn; never against a display believed off (it would be refused on every pass) */
+-        if (!wf_wait && t >= busy_until && ((!dirty && t - last_frame > 0.4 && (want_full == 1 || want_clean || a2_due || idle_clean_due)) || wf_overdue || wake_now)) {
++        if (!wf_wait && t >= busy_until && !(IS_PALMA && t - auto_live_at < 0.15) && ((!dirty && t - last_frame > 0.4 && (want_full == 1 || want_clean || a2_due || idle_clean_due)) || wf_overdue || wake_now || auto_overdue)) {   /* the Palma: never on top of a moving frame still being driven (its short pause does not cover one, and its panel tells nobody when it is done) */
+             static double wake_logged = 0;
+             if (wake_now && t - wake_logged > 2.0) { wake_logged = t; fprintf(stderr, "epdbridge: wake: the woken screen has drawn, its whole-screen clean now\n"); }
+@@ -13020,4 +13324,5 @@ int main(int argc, char **argv) {
+         }
+     }
++    palma_fast(ebc, 0);
+     return 0;
+ }

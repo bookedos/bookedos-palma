@@ -9,6 +9,7 @@
 # and differs only in its device pictures. tools/palma_device_layer.py puts the three APKs into the image.
 #
 #   sh tools/palma_overlays.sh          regenerate the Palma pictures, then build the three APKs into downloads/palma-overlays
+#   sh tools/palma_overlays.sh systemui     the same, but build only that one
 #
 # Sources: the Go 7 project's overlays (read only) and the shared generators
 # (tools/illustrations, BOOKEDOS_DEVICE=palma).
@@ -17,6 +18,7 @@ G=downloads/shared            # the shared source (docs/BUILD.md): overlay sourc
 WT=${BOOKEDOS_ART:-downloads/shared}     # the shared generators with their Palma body
 P=device/palma/overlays
 OUT=downloads/palma-overlays
+ONLY=${1:-}
 set -e
 
 # ---- 1. the Palma pictures
@@ -48,6 +50,7 @@ AAPT2=$(ls -1 $SDK/build-tools/*/aapt2 | tail -1); ZIPALIGN=$(ls -1 $SDK/build-t
 APKSIGNER=$(ls -1 $SDK/build-tools/*/apksigner | tail -1); JAR=$(ls -1 $SDK/platforms/android-3*/android.jar | tail -1)
 KEY=$HOME/.android/debug.keystore
 build() {   # $1 palma layer, $2 apk, $3 manifest, $4 base res, $5 own res ("" if none)
+  [ -z "$ONLY" ] || [ "$ONLY" = "$1" ] || return 0
   B=$OUT/build-$1; rm -rf $B; mkdir -p $B
   "$AAPT2" compile --dir "$4" -o $B/res.zip
   OWN=""

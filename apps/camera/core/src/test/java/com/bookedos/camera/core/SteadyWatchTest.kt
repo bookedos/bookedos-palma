@@ -33,7 +33,7 @@ class SteadyWatchTest {
         // then a hand holding it: 4 px of shake, the exposure creeping
         said.clear()
         for (i in 0 until 24) { said += s.feed(grid(182 + (4 * sin(i * 0.9)).toInt(), 100 + (3 * sin(i * 1.7)).toInt(), i / 3), t); t += 80 }
-        assertEquals("$said", 1, said.count { it == Say.HOLD }); assertTrue("$said", said.indexOf(Say.HOLD) <= 8)
+        assertEquals("$said", 1, said.count { it == Say.HOLD }); assertTrue("$said", said.indexOf(Say.HOLD) in 12..16)
         assertTrue("$said", said.drop(said.indexOf(Say.HOLD) + 1).none { it == Say.MOVING })
         // and moving on is seen within a few frames
         said.clear()
@@ -44,9 +44,9 @@ class SteadyWatchTest {
     @Test fun focusArrivingIsShown() {
         val s = SteadyWatch(); val g = grid(100, 100); val soft = SteadyWatch.Grid(g.cells, g.sharp * 0.4f); var t = 0L
         val said = ArrayList<Say>()
-        for (i in 0 until 8) { said += s.feed(soft, t); t += 80 }
+        for (i in 0 until 16) { said += s.feed(soft, t); t += 80 }
         assertTrue(Say.HOLD in said); said.clear()
-        for (i in 0 until 10) { said += s.feed(g, t); t += 80 }
+        for (i in 0 until 18) { said += s.feed(g, t); t += 80 }
         assertEquals("$said", 1, said.count { it == Say.AGAIN })
     }
 }

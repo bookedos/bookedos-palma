@@ -35,9 +35,9 @@ class FinderView(ctx: Context, private val onTap: (Double, Double) -> Unit) : Vi
     @Volatile private var drawing = false
     private var focusX = -1f; private var focusY = -1f
     var frozen = false
-        set(v) { field = v; if (v) { synchronized(this) { steady.reset(); held = false } }; invalidate() }
+        set(v) { val was = field; field = v; if (v) { synchronized(this) { steady.reset(); held = false } } else if (was) fresh = true; if (v) invalidate() }   // let go: the next frame draws, with its clean
     var message: String? = null
-        set(v) { field = v; invalidate() }
+        set(v) { if (field != v) { field = v; if (!fresh || v != null) invalidate() } }
     /** Scan: the page's outline in finder pixels (null: none found), and the line under the picture that says so. */
     var outline: Quad? = null
         set(v) { if (field != v) { val shown = (field == null) != (v == null); field = v; if (!held) invalidate() else if (shown) onHold(false) } }
@@ -53,14 +53,26 @@ class FinderView(ctx: Context, private val onTap: (Double, Double) -> Unit) : Vi
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         if (w <= 0 || h <= 0) return
         synchronized(this) {
-            dither = FinderDither(w, h).also { it.grey = grey }; buf = ByteArray(w * h)
+            dither = FinderDither(w, h); fresh = true; buf = ByteArray(w * h)
             bmp?.recycle(); bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8)
         }
     }
 
-    /** The finder in greys for the panel to dither (test switch: am start ... --ez finder_grey true|false). */
-    var grey = false
-        set(v) { field = v; synchronized(this) { dither?.grey = v } }
+    /**
+     * A moving finder goes out in greys and the display makes them, as it does a video's: our own dots danced (2026-12-27).
+     * The first picture, after a still one or on opening, is dots, painted once in the quality waveform ([onStart]), and so are
+     * the frames for [DOTS_MS] after it: the fast drive starts from clean black and white, it cannot clear greys. Test switch: am start ... --ez finder_grey true|false.
+     */
+    @Volatile var grey = true
+    @Volatile private var fresh = true
+    private var dotsUntil = 0L
+    private var waitUntil = 0L
+    /** The first picture of a moving finder is ready: ask for it to be painted properly, then [invalidate]. No frame follows until it has landed. Always with the flash: without it the still picture stayed as a ghost under everything that moved after (2026-12-27). Any thread. */
+    var onStart: () -> Unit = {}
+    /** Nothing moves in it now: held still, paused, or waiting for its first frame. */
+    val still: Boolean get() = held || frozen || fresh
+    /** Paused or stopped, and running again: nothing is drawn until the first frame, which takes the message away with it. */
+    fun restart() { synchronized(this) { frozen = false; message = null } }
 
     private val steady = SteadyWatch()
     /** Still: no frame is drawn until the view moves. */
@@ -79,15 +91,23 @@ class FinderView(ctx: Context, private val onTap: (Double, Double) -> Unit) : Vi
         val test = testFrame?.takeIf { pan != 0 && it.size == w * h }
         val y = test ?: frame; val rowStride = if (test != null) w else stride
         val now = SystemClock.uptimeMillis()
-        if (frozen || drawing || now - lastPublish < 1000 / MAX_FPS) return
+        if (frozen || drawing || now < waitUntil || now - lastPublish < 1000 / maxFps - 6) return   // 6 ms: a frame that comes a little early is not one too many
         synchronized(this) {
             val d = dither ?: return; val b = bmp ?: return
             if (!d.ready(rowStride, 1, 0, 0, w, h, rotation)) steady.reset()
             if (pan != 0 && now / 4000 % 2 == 0L) d.slide((d.shift + pan * rowStride) % (rowStride * h), rowStride * h)
             val say = d.grid(y)?.let { steady.feed(it, now) } ?: SteadyWatch.Say.MOVING
+            val start = fresh || (held && say == SteadyWatch.Say.MOVING)
+            if (start) {   // also when the very first frame already counts as still: it is drawn as a start, the hold comes after
+                fresh = false; held = false; steady.reset()
+                waitUntil = now + CLEAN_MS; dotsUntil = waitUntil + DOTS_MS
+                d.grey = false; d.moving = true
+                d.render(y, rowStride, 1, 0, 0, w, h, rotation, buf); b.copyPixelsFromBuffer(ByteBuffer.wrap(buf))
+                lastPublish = now; onStart(); return
+            }
             held = say != SteadyWatch.Say.MOVING
             if (say == SteadyWatch.Say.HELD) return
-            d.grey = grey || held   // still: in greys, whole again
+            d.grey = held || (grey && now >= dotsUntil); d.moving = !held   // still: in greys, whole again
             d.render(y, rowStride, 1, 0, 0, w, h, rotation, buf)
             b.copyPixelsFromBuffer(ByteBuffer.wrap(buf))
             if (held) { if (say == SteadyWatch.Say.HOLD) holds++; lastPublish = now; onHold(say == SteadyWatch.Say.HOLD); return }
@@ -146,5 +166,8 @@ class FinderView(ctx: Context, private val onTap: (Double, Double) -> Unit) : Vi
 
     override fun performClick(): Boolean { super.performClick(); return true }
 
-    companion object { const val MAX_FPS = 15 }   // the camera's own rate (2026-12-02: was 8, finder review)
+    /** Pictures a second at most (test switch: am start ... --ei finder_fps 15). */
+    @Volatile var maxFps = MAX_FPS
+
+    companion object { const val DOTS_MS = 200L; const val CLEAN_MS = 700L; const val MAX_FPS = 30 }   // the camera's own rate (2026-12-02: was 8; 15 until 2026-12-27, when the display began to follow the picture by itself)
 }

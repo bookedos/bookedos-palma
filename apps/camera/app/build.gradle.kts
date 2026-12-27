@@ -15,8 +15,8 @@ android {
         // Built for BookedOS on the Palma. Nothing older ever runs it.
         minSdk = 34
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.12.1"
+        versionCode = 13
+        versionName = "0.13.0"
         // the Palma is arm64 only; no other native code is packaged
         ndk { abiFilters += "arm64-v8a" }
     }
