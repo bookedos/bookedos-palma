@@ -20,6 +20,7 @@ scans, its own Reader, Notes and Keyboard, and everyday apps drawn for a small b
 
 **Status: test release.** BookedOS runs on one Palma, installed on its own storage with the installer in this repository.
 Read [what has and has not been tried](installer/README.md#not-proven-yet) before you decide to install it.
+The installer appears on the releases page once its last check on a real Palma is done.
 
 ## What is inside
 
