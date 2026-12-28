@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEYS = os.environ.get("BOOKEDOS_KEYS") or os.path.expanduser("~/BookedOS-keys")
 CERT = "a0536f3d72da58c7d8469d36e6d44031816ca83477e869cb1f3349a8258acda3"      # sha256 of the release certificate: another key is refused
 DEV = [b"U\x04\x03" + t + b"\x0dAndroid Debug" for t in (b"\x13", b"\x0c")]       # the name in every development certificate, as it is in the file
-EXPECTED = 30
+EXPECTED = 31
 OURS = re.compile(r"/(Booked\w+|BooxOs\w+|EpdSettings|Jelly)\.apk$")
 
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android's own idle mode and App Standby (one switch for both), off in LineageOS's ginkgo base (2026-12-27: deep sleep
+         comes only after half an hour and can be turned off: this saves the battery with Wi-Fi on). Without the motion check: with
+         auto-rotate off the sensor service answers only E-Ink Settings, so the check would time out and start over all night.
+         10 minutes with the screen off instead of the base's 15 seconds: a download that is running can finish. -->
+    <bool name="config_enableAutoPowerModes">true</bool>
+    <bool name="config_autoPowerModeUseMotionSensor">false</bool>
+    <integer name="device_idle_inactive_to_ms">600000</integer>
+    <!-- no shadow under the bar over selected text: grey dirt on e-paper (2026-12-27) -->
+    <dimen name="text_edit_floating_toolbar_elevation">0dp</dimen>
+</resources>

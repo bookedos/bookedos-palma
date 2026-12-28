@@ -51,7 +51,11 @@ ADDITIONS = [
     #    stack", at most once in 6 hours, seen on test system 41 as a restart while the refresh modes were being changed).
     #    Read only, which is all that path asks for: writing would also turn on the hotspot's bpf offload, never tried here.
     ('    "(allow su ebc_device (chr_file (open read write ioctl getattr)))",\n',
-     '    "(allow network_stack fs_bpf (file (read getattr)))",\n'),
+     '    "(allow network_stack fs_bpf (file (read getattr)))",\n'
+     # (2026-12-27) 37 of the 146 wake-up counters carry the plain sysfs label here: the reader was refused, wrote some 380
+     # lines into the log each time and left them out of Android's battery statistics. Read only.
+     '    "(allow system_suspend sysfs (file (read open getattr)))",\n'
+     '    "(allow system_suspend sysfs_net (file (read open getattr)))",\n'),
     # 5. The Palma HAS a camera (REQUIREMENTS: the camera must work; plan P4.2: Aperture kept). The Go 7 recipe drops
     #    LineageOS's camera app and the extensions proxy; the Palma keeps both. The vendor's own Snapcam cannot build a
     #    session on Android 17 (it reflects on a removed hidden method: "createCameraSessionWithSessionConfiguration
@@ -67,8 +71,8 @@ ADDITIONS = [
     #    release work) stay as they are. Drop this addition once the shared recipe pins builds that include it.
     #    Test system 33 (2026-12-02): the left button and power button slots (daemon = test system 31's plus only that change) on the Buttons page (E-Ink Settings 0.1.6).
     ('        bridge_bin, settings_apk = f"{CP4A_INPUTS}/epdbridge", f"{CP4A_INPUTS}/EpdSettings.apk"',
-     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.f2a8903abdcc", '
-     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.33b509f22aae"'),
+     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.99a43f07d21b", '
+     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.38680e84d0f8"'),
     # 8. (2026-12-26) Weather 1.1.8 and Feeds 0.1.2: the shared apps with the Palma's narrow-screen fixes (device/palma/apps)
     ('(f"{BASE}/apps/weather/dist/bookedweather-1.1.7.apk", "BookedWeather", "1c2047bd40a6")',
      f'("{ROOT}/downloads/palma-inputs/weather.apk.d4bb81161b39", "BookedWeather", "d4bb81161b39")'),
@@ -81,8 +85,8 @@ ADDITIONS = [
 # pins of the Palma inputs above (sha256, first 16): checked before the recipe runs
 PINS = {f"{ROOT}/downloads/palma-base/modules2/boox-tethering-ginkgo.capex": "d69e5c742045a4af",
         f"{ROOT}/downloads/palma-base/inputs/Jelly.apk": "9564d5b07d30",
-        f"{ROOT}/downloads/palma-inputs/epdbridge.f2a8903abdcc": "f2a8903abdcc",
-        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.33b509f22aae": "33b509f22aae"}
+        f"{ROOT}/downloads/palma-inputs/epdbridge.99a43f07d21b": "99a43f07d21b",
+        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.38680e84d0f8": "38680e84d0f8"}
 
 SF = "/system/bin/surfaceflinger"
 SF_ORIG = "f968ef531a918741428b4b89f06df064d6dbdacd2018b4163ba1ed062834cbe2"

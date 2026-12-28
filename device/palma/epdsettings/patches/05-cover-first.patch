@@ -1,0 +1,227 @@
+diff -ruN -U2 a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-27 17:43:51
++++ b/app/build.gradle.kts	2026-12-27 18:22:34
+@@ -18,6 +18,6 @@
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 27
+-        versionName = "0.1.24"
++        versionCode = 28
++        versionName = "0.1.25"
+     }
+ 
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-27 17:43:51
++++ b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-27 18:22:34
+@@ -35,5 +35,5 @@
+         /** light_cover: register the cover's sensors again (the bridge after a sensor-service restrict, which leaves them
+          *  switched off in the HAL while listed as active; and at every screen on). */
+-        fun coverRenew() { instance?.let { it.coverStop(); it.coverStart() } }
++        fun coverRenew() { instance?.let { s -> s.main.post { s.coverAgain() } } }
+         /** light_cover, asleep (speed and battery plan step 1, 2026-11-24): the bridge says whether the cover caused this
+          *  sleep. Not armed (button, timeout, Sleep tile): an opening cannot wake, so no sensor stays registered (the wake-up
+@@ -54,5 +54,5 @@
+         /** light_cover: the wake-up proximity's batching while asleep under the cover (a trial value: the opening reaches
+          *  the bridge at most this late, then its 0.3 s hold). */
+-        private const val COVER_BATCH_US = 500_000
++        private const val COVER_BATCH_US = 1_000_000   /* 2026-12-27: 1 s, was 0.5 s: half the wakes of a closed cover */
+         /** Setup's time zone (TimeZoneActivity): the detected zone, shown first in the list, and whether the person chose one. */
+         @Volatile var tzSuggested: String? = null
+@@ -81,6 +81,6 @@
+         override fun onReceive(ctx: Context, intent: Intent) {
+             when (intent.action) {
+-                Intent.ACTION_SCREEN_OFF -> { hideCloseAll(); emit(ctx, "SCREEN_OFF") }   /* before the sleep picture: never in it */
+-                Intent.ACTION_SCREEN_ON -> { emit(ctx, "SCREEN_ON keyguard=${keyguardUp()}"); coverStop(); coverStart() }
++                Intent.ACTION_SCREEN_OFF -> { hideCloseAll(); emit(ctx, "SCREEN_OFF"); coverHandOver() }   /* before the sleep picture: never in it */
++                Intent.ACTION_SCREEN_ON -> { emit(ctx, "SCREEN_ON keyguard=${keyguardUp()}"); coverStart() }
+                 Intent.ACTION_USER_PRESENT -> emit(ctx, "UNLOCKED")
+                 Intent.ACTION_POWER_CONNECTED -> emit(ctx, "POWER plugged=1")   /* the bridge's charger deadlines (speed and battery step 6) */
+@@ -317,5 +317,5 @@
+     private val cfgObserver by lazy { object : android.os.FileObserver(Store.dir(this).path, CLOSE_WRITE or MOVED_TO) {
+         /* not once the service is gone: release() has dropped the overlays, and this would put them back with no owner */
+-        override fun onEvent(event: Int, path: String?) { if (path == "epd.conf") android.os.Handler(mainLooper).post { if (instance === this@EinkEventService) { refreshScrollButtons(); refreshTapZones() } } }
++        override fun onEvent(event: Int, path: String?) { if (path == "epd.conf") android.os.Handler(mainLooper).post { if (instance === this@EinkEventService) { refreshScrollButtons(); refreshTapZones(); if (palma && interactive() && coverWanted() != (coverMode == 1)) coverStart() } } }
+     } }
+ 
+@@ -342,5 +342,5 @@
+     private val coverListener = object : android.hardware.SensorEventListener {
+         override fun onSensorChanged(e: android.hardware.SensorEvent) {
+-            val now = android.os.SystemClock.elapsedRealtime()
++            val now = e.timestamp / 1_000_000L   /* when it happened, on the boot clock: batched events arrive late */
+             when (e.sensor.type) {
+                 android.hardware.Sensor.TYPE_PROXIMITY -> {
+@@ -365,5 +365,5 @@
+             val fast = covered && coverOpenLux >= COVER_BRIGHT_LUX && coverNearAt - coverOpenAt in 0..10_000L && coverLuxAt >= coverNearAt && coverLux <= coverOpenLux / 2f
+             val key = "${if (covered) 1 else 0}${if (fast) 1 else 0}"
+-            if (key != coverSent) { coverSent = key; coverHold(); emit(this@EinkEventService, "COVER_SENSE covered=${if (covered) 1 else 0} fast=${if (fast) 1 else 0} near=${if (near) 1 else 0} lux=$coverLux open=$coverOpenLux") }
++            if (key != coverSent) { coverSent = key; coverHold(); emit(this@EinkEventService, "COVER_SENSE covered=${if (covered) 1 else 0} fast=${if (fast) 1 else 0} near=${if (near) 1 else 0} lux=$coverLux open=$coverOpenLux age=${(android.os.SystemClock.elapsedRealtime() - now).coerceIn(0L, 3000L)}") }
+         }
+         override fun onAccuracyChanged(s: android.hardware.Sensor, a: Int) {}
+@@ -377,32 +377,58 @@
+     }
+     private fun coverHold() { try { coverLock.acquire(2_000L) } catch (e: Exception) { Log.w("EinkEvents", "cover wake lock", e) } }
++    /* What runs when (review 2026-12-27: with the screen on, the wake-up proximity sent the same reading 15 times a second
++       whatever the rate asked for, and each one took a wake lock through four processes, about a tenth of a core):
++         1, screen on: the proximity that wakes nothing, and light, their events 1 s in a batch;
++         2, screen off: the wake-up proximity, batched, until the bridge says what caused the sleep (coverAsleep). It is
++            taken here, at the screen off, before the other one goes: nothing else would wake the chip for an opening;
++         0: nothing. Also while neither a close nor an opening could do anything (coverWanted).
++       The bridge counts its 2 and 4 s from the event itself (age=), so the batch adds nothing to them. */
++    private var coverMode = 0
++    private fun coverWanted(): Boolean = config().let { it.coverClose || (it.coverOpen && it.coverOpenAny) }
++    private fun interactive() = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+     private fun coverStart() {
+         if (!palma) return
++        coverStop()
++        if (!coverWanted()) { Log.i("EinkEvents", "light cover: not used: no sensors"); return }
+         val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+-        val prox = sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY, true) ?: sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY)
++        val prox = sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY, false) ?: sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY)
+         val light = sm.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)
+         coverSent = ""; coverNear = null; coverLux = -1f; coverLuxAt = 0L; rawLux = -1f; coverSawFar = false   /* each registration starts unknown */
+-        val okP = prox != null && sm.registerListener(coverListener, prox, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+-        val okL = light != null && sm.registerListener(coverListener, light, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
++        val okP = prox != null && sm.registerListener(coverListener, prox, android.hardware.SensorManager.SENSOR_DELAY_NORMAL, COVER_BATCH_US)
++        val okL = light != null && sm.registerListener(coverListener, light, android.hardware.SensorManager.SENSOR_DELAY_NORMAL, COVER_BATCH_US)
++        coverMode = 1
+         Log.i("EinkEvents", "light cover: proximity ${prox?.name} wakeup=${prox?.isWakeUpSensor} ok=$okP, light ${light?.name} ok=$okL")
+     }
++    /** The screen went off: from the awake sensors to the wake-up one, what is known so far kept. */
++    private fun coverHandOver() {
++        if (!palma || coverMode != 1) return
++        val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
++        val prox = sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY, true)
++        val ok = prox != null && sm.registerListener(coverBatchListener, prox, android.hardware.SensorManager.SENSOR_DELAY_NORMAL, COVER_BATCH_US)
++        if (!ok) { Log.w("EinkEvents", "light cover: no wake-up proximity: the awake sensors stay"); return }
++        sm.unregisterListener(coverListener); coverMode = 2
++        Log.i("EinkEvents", "light cover: screen off: wake-up proximity only")
++    }
+     private fun coverAsleep(armed: Boolean) {
+         if (!palma) return
+-        if ((getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive) { Log.i("EinkEvents", "light cover: asleep word ignored, the screen is on"); return }
+-        val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
++        if (interactive()) { Log.i("EinkEvents", "light cover: asleep word ignored, the screen is on"); return }
+         if (!armed) { coverStop(); Log.i("EinkEvents", "light cover: asleep, not armed: no sensors"); return }
+-        sm.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)?.let { sm.unregisterListener(coverListener, it) }
+-        val prox = sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY, true)
+-        /* batched only when the HAL has a FIFO for it, and with no gap: a second listener registers batched first, then the
+-           unbatched one lets go (a listener already on a sensor cannot change its rate: registerListener returns false) */
+-        val ok = prox != null && prox.fifoMaxEventCount > 0 && sm.registerListener(coverBatchListener, prox, android.hardware.SensorManager.SENSOR_DELAY_NORMAL, COVER_BATCH_US)
+-        if (ok) sm.unregisterListener(coverListener, prox)
+-        Log.i("EinkEvents", "light cover: asleep, armed: proximity only, batched=$ok")
++        coverHandOver()   /* for a missed screen-off word; otherwise it has been done */
++        Log.i("EinkEvents", "light cover: asleep, armed: proximity only, mode=$coverMode")
+     }
++    /** The same sensors again (coverRenew): a sensor-service restrict switches them off while they stay listed. */
++    private fun coverAgain() {
++        if (!palma) return
++        if (interactive()) { coverStart(); return }
++        if (coverMode != 2) return
++        val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
++        sm.unregisterListener(coverBatchListener)
++        sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY, true)?.let { sm.registerListener(coverBatchListener, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL, COVER_BATCH_US) }
++    }
+     private val coverBatchListener = object : android.hardware.SensorEventListener {
+         override fun onSensorChanged(e: android.hardware.SensorEvent) = coverListener.onSensorChanged(e)
+         override fun onAccuracyChanged(s: android.hardware.Sensor, a: Int) {}
+     }
+-    private fun coverStop() { try { val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager; sm.unregisterListener(coverListener); sm.unregisterListener(coverBatchListener) } catch (_: Exception) {} }
++    private fun coverStop() { coverMode = 0; try { val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager; sm.unregisterListener(coverListener); sm.unregisterListener(coverBatchListener) } catch (_: Exception) {} }
+ 
+     private var stockWatch: android.content.BroadcastReceiver? = null
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt	2026-12-27 17:43:51
++++ b/app/src/main/java/com/bookedos/epdsettings/MainActivity.kt	2026-12-27 18:22:34
+@@ -234,5 +234,5 @@
+     var apps by remember { mutableStateOf(emptyList<InstalledApp>()) }
+     LaunchedEffect(Unit) { apps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { launchableApps(activity) } }
+-    var page by remember { mutableStateOf(if (launchIntent?.getStringExtra("section") == "buttons") "buttons" else null) }
++    var page by remember { mutableStateOf(launchIntent?.getStringExtra("section")?.takeIf { it == "buttons" || it == "sleep" }) }
+     var penStats by remember { mutableStateOf(emptyMap<String, String>()) }
+     var engineLog by remember { mutableStateOf(emptyList<String>()) }
+@@ -760,5 +760,10 @@
+     if (config.coverDelayMs > 0) InkSlider("Delay", config.coverDelayMs.toFloat(), 500f..10000f, 18, { Units.seconds((it / 500).roundToInt() * 500) }, { update(config.copy(coverDelayMs = (it / 500).roundToInt() * 500)) })
+     Section("While asleep")
+-    SwitchRow(config.deepSleepMin > 0, "Deep sleep") { update(config.copy(deepSleepMin = if (it) SleepTimes.DEEP_DEFAULT else 0)) }
++    // Deep sleep turns the cover's sensor off, so an opening cannot wake it: said once, when the two are first on together
++    // (2026-12-27, the agreed rules: say so when both are on)
++    var warn by remember { mutableStateOf<Config?>(null) }
++    fun both(next: Config) { if (palmaDevice && next.deepSleepMin > 0 && next.coverOpen && !(config.deepSleepMin > 0 && config.coverOpen)) warn = next else update(next) }
++    warn?.let { next -> DeepSleepWarning({ warn = null }) { warn = null; update(next) } }
++    SwitchRow(config.deepSleepMin > 0, "Deep sleep") { both(config.copy(deepSleepMin = if (it) SleepTimes.DEEP_DEFAULT else 0)) }
+     if (config.deepSleepMin > 0) {
+         StopSlider("After", SleepTimes.DEEP, config.deepSleepMin) { update(config.copy(deepSleepMin = it)) }
+@@ -768,5 +773,5 @@
+     if (config.offAfterMin > 0) StopSlider("After", SleepTimes.OFF, config.offAfterMin) { update(config.copy(offAfterMin = it)) }
+     Section("Waking up")
+-    SwitchRow(config.coverOpen, "Wake on cover open") { update(config.copy(coverOpen = it)) }
++    SwitchRow(config.coverOpen, "Wake on cover open") { both(config.copy(coverOpen = it)) }
+     // the Palma (2026-11-29): off, a power-button or timeout sleep turns the cover sensors off (half the standby drain)
+     if (palmaDevice && config.coverOpen) SwitchRow(config.coverOpenAny, "After any sleep") { update(config.copy(coverOpenAny = it)) }
+@@ -783,4 +788,16 @@
+     NavRow("After power-button wake", if (config.powerApp.isBlank()) "Last app" else labelOf(config.powerApp)) { pick("power") }
+     if (config.coverApp.isNotBlank() || config.powerApp.isNotBlank()) SwitchRow(config.coverSkipLock, "Skip lock screen for wake apps") { update(config.copy(coverSkipLock = it)) }
++}
++
++@Composable
++private fun DeepSleepWarning(cancel: () -> Unit, ok: () -> Unit) = androidx.compose.ui.window.Dialog(onDismissRequest = cancel) {
++    Column(Modifier.fillMaxWidth().background(paper, InkShape).border(2.dp, ink, InkShape).padding(20.dp)) {
++        Text("Deep sleep needs the power button", fontSize = 20.sp, fontWeight = FontWeight.Bold)
++        Text("Once deep sleep starts, the cover sensor is off. Opening the cover won't wake the device. Press the power button instead.", fontSize = 17.sp, modifier = Modifier.padding(top = 10.dp, bottom = 18.dp))
++        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
++            ActionBox("Cancel", Modifier.weight(1f), onClick = cancel)
++            ActionBox("Turn on", Modifier.weight(1f), filled = true, onClick = ok)
++        }
++    }
+ }
+ 
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-27 17:43:51
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-27 18:22:34
+@@ -43,4 +43,6 @@
+     /** The system updater's line (an update is there, waits for a restart, was undone): a row above everything else, only while there is one. */
+     private var noticeRow: LinearLayout? = null
++    private var deepRow: LinearLayout? = null
++    private var deepText: TextView? = null
+     private var noticeText: String? = null
+     /** Another app's tile is shown: its state comes with the status row's answer. */
+@@ -392,4 +394,15 @@
+     // ------------------------------------------------------------------ the system update row
+ 
++    /** Deep sleep is on from the start (2026-12-27, the agreed default), and an opening cover cannot wake it then: said here,
++     *  with where to turn it off. A tap opens that page. Gone while deep sleep is off. */
++    private fun paintDeepNote() {
++        val row = deepRow ?: return
++        val min = if (Device.palma) config.deepSleepMin else 0
++        row.visibility = if (min > 0) View.VISIBLE else View.GONE
++        if (min <= 0) return
++        val after = if (config.sleepFast) "Right after it falls asleep" else "After ${SleepTimes.label(min)} asleep"
++        deepText?.text = "$after, only the power button wakes it. To turn it off, tap here, then Deep sleep."
++    }
++
+     /** Painted only when what it says changed; gone when the updater has nothing to tell. A tap opens System update. */
+     private fun paintNotice(text: String) {
+@@ -538,4 +551,16 @@
+         }.also { page.addView(it) }
+         paintNotice(UpdateNotice.last(this))
++        deepRow = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = outline(false); setPadding(dp(12), dp(8), dp(12), dp(8))
++            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
++            addView(ImageView(this@QuickPanelActivity).apply { setImageResource(R.drawable.ic_tile_sleep); setColorFilter(ink); layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) } })
++            addView(LinearLayout(this@QuickPanelActivity).apply {
++                orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
++                addView(TextView(this@QuickPanelActivity).apply { text = "Deep sleep is on"; textSize = 13f; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD })
++                addView(TextView(this@QuickPanelActivity).apply { textSize = 12f; setTextColor(ink); deepText = this })
++            })
++            setOnClickListener { startActivity(Intent(this@QuickPanelActivity, MainActivity::class.java).putExtra("section", "sleep").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); finish() }
++        }.also { page.addView(it) }
++        paintDeepNote()
+         val items = PanelLayout.load(this)
+         hasAppTiles = items.any { it.startsWith(PanelLayout.APP_TILE) }
+@@ -566,5 +591,5 @@
+     }
+     override fun onResume() {
+-        super.onResume(); config = ConfigStore.load(this); repaintAll()
++        super.onResume(); config = ConfigStore.load(this); repaintAll(); paintDeepNote()
+         if (builtFor != null) { if (ConfigStore.inForce(this) != builtFor) { recreate(); return }; later.postDelayed(profileWatch, 2000) }
+         // the updater is another process: asked off the main thread, the row painted again only if its line changed

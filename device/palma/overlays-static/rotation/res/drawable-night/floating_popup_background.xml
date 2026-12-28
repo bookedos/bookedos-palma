@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The bar over selected text (Cut, Copy, Paste, Share), in every app: BookedOS's card, paper with a 2dp ink outline, as the
+     dialogs and the launcher's menu have. It was a grey card with a shadow (2026-12-27, asked for). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@android:color/black" />
+    <corners android:radius="10dp" />
+    <stroke android:width="2dp" android:color="@android:color/white" />
+</shape>

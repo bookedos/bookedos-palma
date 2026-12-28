@@ -31,6 +31,8 @@ LAYER = [  # (source in device/palma, path in the image, file whose mode/owner/l
     ("fts_ts.idc", "/system/usr/idc/fts_ts.idc", "/system/usr/idc/AVRCP.idc"),   # touch axes rotated with the display
     ("epdbridge.device", "/system/etc/epdbridge.device", "/system/etc/hosts"),   # epdbridge's device profile: palma1
     ("palma-hardware.xml", "/system/etc/sysconfig/palma-hardware.xml", "/system/etc/sysconfig/bookedclock.xml"),   # no fingerprint reader
+    # 2026-12-27: location and Bluetooth off on a fresh device (device/palma/overlay-defaults)
+    ("../../downloads/palma-overlays/BooxOsDefaultsOverlay.apk", "/system/system_ext/overlay/BooxOsDefaultsOverlay.apk", "/system/system_ext/overlay/BooxOsRotationOverlay.apk", "8c88e29aa51d6c5d"),
     # 2026-11-20: ebcmin and palettewatch retired from the image: the shared epdbridge with the Palma profile refreshes
     # the panel and keeps the palette (their sources stay in device/palma; image palma-trial4-layer4 is the fallback)
 ]
@@ -45,8 +47,9 @@ APPS = [
 # and must match its pin (a stale build is refused).
 REPLACE = [  # (local file, path in the image, sha256 prefix)
     ("downloads/palma-overlays/BooxOsSettingsOverlay.apk", "/system/system_ext/overlay/BooxOsSettingsOverlay.apk", "2a0c48e0b44ce59b"),   # 2026-11-23: setup's Wi-Fi footer white (was 2bdbdd27f8e18f6a)
-    ("downloads/palma-overlays/BooxOsLineageSetupWizardOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSetupWizardOverlay.apk", "ae6c6e9ca00eb26e"),
+    ("downloads/palma-overlays/BooxOsLineageSetupWizardOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSetupWizardOverlay.apk", "f0c085086a0ff503"),   # 2026-12-27: no location page
     ("downloads/palma-overlays/BooxOsLineageSystemUiOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSystemUiOverlay.apk", "91f4405948de49dc"),
+    ("downloads/palma-overlays/BooxOsRotationOverlay.apk", "/system/system_ext/overlay/BooxOsRotationOverlay.apk", "9cec586680c02e7e"),   # 2026-12-27: Android's idle mode on
     # setup's welcome page at the Palma's size (2026-11-21: the rolling wordmark; device/palma/welcome, built by
     # tools/palma_welcome.sh). Since 2026-11-22 the recipe carries the Go 7's (same package, static in its overlay config).
     ("downloads/palma-overlays/BooxOsLineageSetupWizardWelcome.apk", "/system/system_ext/overlay/BooxOsLineageSetupWizardWelcome.apk", "31401084ca21db99"),
@@ -81,7 +84,8 @@ def edit_system_prop(t):
         if t.count(old) != 1:
             sys.exit("system build.prop: %r not there exactly once" % old)
         t = t.replace(old, new)
-    return t
+    # 2026-12-27: the trace recorders wait for nobody (set it to 1 to record a trace)
+    return edit_once("persist.traced.enable=1\n", "persist.traced.enable=0\n")(t)
 
 
 def edit_once(old, new):
@@ -103,7 +107,17 @@ REMOVE = ["/system/etc/init/bookedos-updater.rc", "/system/etc/init/bootdump.rc"
           # 2026-12-26: another panel's e-ink table, its maker's property. The Palma never uses it: its display controller holds
           # its own table, and a full boot log has none of the lines the kernel prints when it asks for this file.
           "/waveform/eink_waveform.wbf"]
-REMOVE_DIRS = ["/system/priv-app/BookedUpdater"]
+REMOVE_DIRS = ["/system/priv-app/BookedUpdater",
+               "/system/product/app/ApertureLensLauncher"]   # 2026-12-27: a stub under Google Camera's name that opens Aperture, which is off
+# Kept off at every boot (booxtheme.sh's list). The shared list names Google's packages, which this base does not have, so
+# all of these were on (found by review 2026-12-27). cellbroadcastservice stays: it runs as the network stack's own user.
+KEEP_OFF = ["org.codeaurora.snapcam", "org.lineageos.aperture",
+            "com.android.cellbroadcastreceiver", "com.android.cellbroadcastreceiver.module",   # alerts from a mobile network: no modem
+            "com.android.devicelockcontroller",                                                # locks financed phones
+            "com.android.adservices.api", "com.android.ondevicepersonalization.services", "com.android.federatedcompute.services",   # ads
+            "com.android.healthconnect.controller", "com.android.health.connect.backuprestore",
+            "com.stevesoltys.seedvault", "org.calyxos.backup.contacts",                        # Android's backup service is not on this device
+            "com.android.devicediagnostics", "com.android.apps.tag"]
 INITRC_GO7 = ["/metadata/bookedos/", "bookedos-earlycheck", "bookedos-earlywatch", "# BookedOS: the boot guard first",
               "# binary: nothing that loads through", "# Breadcrumbs written by init itself"]
 # writers that may remain: AOSP's own (as make-dsu-guest.py)
@@ -161,15 +175,21 @@ EDITS = [
     # 2026-11-29 (camera plan M4): the vendor's Snapdragon Camera cannot open a session on Android 17 (black preview):
     # kept off at every boot by booxtheme.sh's list, so the drawer shows the working cameras only. 2026-12-02 (asked for:
     # no Aperture): LineageOS's Aperture is kept in the image as a fallback but off too, so the drawer has one Camera.
-    ("/system/etc/booxos/disabled.txt", lambda t: t + ("" if t.endswith("\n") else "\n") + "package org.codeaurora.snapcam\npackage org.lineageos.aperture\n"),
+    ("/system/etc/booxos/disabled.txt", lambda t: t + ("" if t.endswith("\n") else "\n") + "".join(f"package {p}\n" for p in KEEP_OFF)),
     # 2026-12-26: the image says what it is (the shared recipe writes its own model); a Palma updater reads this later
     ("/system/etc/bookedos/version.json", lambda t: edit_once('"device": "Go7"', '"device": "Palma"')(edit_once('"device_id": "go7"', '"device_id": "palma1"')(
         edit_once('"channel_family": "go7-lineage"', '"channel_family": "palma1-lineage"')(t)))),
     # 2026-12-26: the Palma's own display defaults: our scrolling with the 1-bit dither flag and the Regal finish are another
     # panel's. 2026-12-27: every app starts in our Auto; Boox's Regal, HD and Speed are choices beside it
     ("/system/etc/booxos/epd.conf.default", lambda t: re.sub(r"# 2026-12-02, the 4\.3\.1 kernel, chosen by eye.*?scroll_finish_cap=0\n", "", edit_once("live=-1\n", "live=0\n")(
-        edit_once("idle_clean_s=1\n", "idle_clean_s=3\n")(edit_once("stock_system=regal\nstock_other=regal\n", "stock_system=auto\nstock_other=auto\n")(t))), flags=re.S)),
-    # the welcome overlay's static line is in the recipe's overlay config since 2026-11-22
+        # 2026-12-27 (asked for): closed cover = its sensor on, an opening wakes; after 30 min deep sleep (sensor, Wi-Fi, Bluetooth
+        # off: the power button wakes), which the Quick Panel says, with how to turn it off
+        edit_once("deep_sleep_min=15\n", "deep_sleep_min=30\n")(edit_once("sleep_fast=1\n", "sleep_fast=0\n")(
+        edit_once("idle_clean_s=1\n", "idle_clean_s=3\n")(edit_once("stock_system=regal\nstock_other=regal\n", "stock_system=auto\nstock_other=auto\n")(t))))), flags=re.S)),
+    # the welcome overlay's static line is in the recipe's overlay config since 2026-11-22; 2026-12-27: the first-start values'
+    ("/system/system_ext/overlay/config/config.xml", edit_once('    <overlay package="com.bookedos.overlay.rotation" mutable="false" enabled="true" />\n',
+        '    <overlay package="com.bookedos.overlay.rotation" mutable="false" enabled="true" />\n'
+        '    <overlay package="com.bookedos.overlay.defaults" mutable="false" enabled="true" />\n')),
     ("/system/bin/booxboot.sh", lambda t: edit_once('$RP -n ro.product.model "Boox Go 7"', '$RP -n ro.product.model "Boox Palma"')(
         edit_once('BookedOS/Go7/', 'BookedOS/Palma/')(t))),    # 2026-11-20 (asked for): Android's "Viewing full screen" notice, shown each time an app
     # goes full screen, is marked as already confirmed at every boot (after the blur line, the same kind of setting)
@@ -311,14 +331,20 @@ def main():
         want[dest] = (new, open(lab, "rb").read(), mode[-3:])
     for p in REMOVE:
         cmds.append(f"rm {p}")
-    for d in REMOVE_DIRS:
+    def rm_dir(d):
         for l in dfs(out, [f"ls -p {d}"]).splitlines():
             parts = l.split("/")
-            if len(parts) >= 7 and parts[5] not in (".", ".."):
-                if not parts[2].startswith("10"):
-                    sys.exit("unexpected non-file %s/%s" % (d, parts[5]))
-                cmds.append(f"rm {d}/{parts[5]}")
+            # a listing line starts with "/": debugfs also echoes the command, whose path has slashes of its own
+            if len(parts) >= 7 and parts[0] == "" and parts[5] not in (".", ".."):
+                if parts[2].startswith("04"):
+                    rm_dir(f"{d}/{parts[5]}")
+                elif parts[2].startswith("10"):
+                    cmds.append(f"rm {d}/{parts[5]}")
+                else:
+                    sys.exit("neither a file nor a folder: %s/%s" % (d, parts[5]))
         cmds.append(f"rmdir {d}")
+    for d in REMOVE_DIRS:
+        rm_dir(d)
     dfs(out, cmds, write=True)
     for p in REMOVE + REMOVE_DIRS:
         if "File not found" not in dfs(out, [f"stat {p}"]):

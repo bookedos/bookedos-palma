@@ -1,0 +1,57 @@
+--- a/epdbridge.c	2026-12-27 17:43:51
++++ b/epdbridge.c	2026-12-27 18:22:34
+@@ -860,5 +860,18 @@
+     system(cmd);
+     fprintf(stderr, "epdbridge: extreme sleep: left (%s); wifi %s, bluetooth %s (restoring in the background)\n", why, deep_wifi ? "to come back on" : "stays off", deep_bt ? "to come back on" : "stays off");
++}
++/* light_cover in deep sleep (the Palma, 2026-12-27, the agreed rules: deep sleep needs the power button): the cover's
++   sensor goes off with the radios, and only the power button wakes. Asked for here, on the poller's thread; the main loop,
++   which owns the cover's state, does it (cover_tick), once no opening is being counted. */
++static int deep_cover_ask = 0;
++/* the chip kept awake [ms] for a cover word on its way to E-Ink Settings (a command that takes a moment to start) */
++static void cover_hold(int ms) {
++    int fd = open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC); if (fd < 0) return;
++    char w[64]; int n = snprintf(w, sizeof w, "epdbridge_cover %d000000", ms); if (write(fd, w, (size_t)n) < 0) {} close(fd);
+ }
++static void cover_word(const char *word) {
++    char cmd[256]; snprintf(cmd, sizeof cmd, "/system/bin/am broadcast -n com.bookedos.epdsettings/.CmdReceiver -a com.bookedos.epdsettings.CMD --es cmd cover_sleep --es pkg %s >/dev/null 2>&1 &", word);
++    cover_hold(4000); system(cmd);
++}
+ static void deep_sleep_tick(double t) {
+     if (cfg_deep_sleep_min <= 0 || deep_asleep || !screen_off || off_bounce) return;
+@@ -884,4 +897,5 @@
+     if (!cfg_vol_wake) vol_sleep(1);
+     __atomic_store_n(&deep_asleep, 1, __ATOMIC_RELEASE);
++    if (IS_PALMA) { cover_hold(2000); __atomic_store_n(&deep_cover_ask, 1, __ATOMIC_RELEASE); }
+     eng_state_save(t, 1, "extreme sleep");
+     if (cfg_sleep_fast && !fast_audio_hold) fast_entries++;
+@@ -5476,6 +5490,6 @@
+                cover_open_any: every such sleep is armed (an opening then wakes it, whatever caused the sleep). */
+             if (cfg_cover_open_any && cfg_cover_open && !lc_armed) { lc_armed = 1; fprintf(stderr, "epdbridge: light cover: armed by the any-sleep setting\n"); }
+-            char cmd[256]; snprintf(cmd, sizeof cmd, "/system/bin/am broadcast -n com.bookedos.epdsettings/.CmdReceiver -a com.bookedos.epdsettings.CMD --es cmd cover_sleep --es pkg %s >/dev/null 2>&1 &", lc_armed ? "armed" : "off");
+-            system(cmd); fprintf(stderr, "epdbridge: light cover: asleep, %s\n", lc_armed ? "armed: wake-up proximity only" : "not armed: sensors off");
++            if (!cfg_cover_open) lc_armed = 0;   /* an opening would do nothing: no sensor for it */
++            cover_word(lc_armed ? "armed" : "off"); fprintf(stderr, "epdbridge: light cover: asleep, %s\n", lc_armed ? "armed: wake-up proximity only" : "not armed: sensors off");
+         }
+     } else if (!strncmp(ev, "POWER plugged=", 14)) {
+@@ -5491,8 +5505,9 @@
+         { const char *f = strstr(ev, "fast="); lc_fast = f ? atoi(f + 5) : 0; }
+         if (cv != lc_covered) {
+-            lc_covered = cv; lc_since = t;
++            const char *g = strstr(ev, "age="); double age = g ? atoi(g + 4) / 1000.0 : 0; if (age < 0 || age > 3) age = 0;   /* batched: when it happened, not when it came */
++            lc_covered = cv; lc_since = t - age;
+             fprintf(stderr, "epdbridge: light cover: %s (%s)\n", cv ? "covered" : "uncovered", ev + 11);
+             if (!cv && lc_armed && (screen_off || sleeping || sleep_stage)) {
+-                lc_open_due = t + 0.3;
++                lc_open_due = t + (age < 0.3 ? 0.3 - age : 0);
+                 /* a wake-up sensor event wakes the CPU only for its own delivery: hold it 1 s so the 0.3 s can run out */
+                 { int fd = open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC); if (fd >= 0) { const char *w = "epdbridge_cover 1000000000"; if (write(fd, w, strlen(w)) < 0) {} close(fd); } }
+@@ -5944,4 +5959,8 @@
+ static void cover_tick(double t) {
+     hall_kmsg_tick(t);
++    if (__atomic_load_n(&deep_cover_ask, __ATOMIC_ACQUIRE) && lc_open_due <= 0) {
++        __atomic_store_n(&deep_cover_ask, 0, __ATOMIC_RELEASE);
++        if (__atomic_load_n(&deep_asleep, __ATOMIC_ACQUIRE) && screen_off) { lc_armed = 0; cover_word("off"); fprintf(stderr, "epdbridge: light cover: deep sleep: sensors off, the power button wakes\n"); }
++    }
+     if (lc_open_due > 0 && t >= lc_open_due) {
+         lc_open_due = 0;

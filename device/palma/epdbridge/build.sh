@@ -8,6 +8,7 @@
 #   03 the camera finder in fast A2 while it moves, one clean when the camera holds still (01 had left it in slow greys)
 #   04 Boox 4.2's own Regal, HD and Speed with its scrolling refresh, beside our own choices; Auto and Fast paint a scroll
 #      the same way (docs/research/STOCK-REFRESH.md)
+#   05 the cover: its sensor off in deep sleep (off by default now), or when an opening may not wake; the hold counts from the event
 #   test/run.sh checks the plain rules of the source this leaves in downloads/epdbridge-palma
 #   device/palma/epdbridge/build.sh            -> downloads/epdbridge-palma/epdbridge.<sha12>
 set -euo pipefail

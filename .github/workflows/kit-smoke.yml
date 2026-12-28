@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The release, for example v1.0.1
+        description: The release, for example v1.0.2
         required: true
       sha256:
         description: The zip's SHA-256

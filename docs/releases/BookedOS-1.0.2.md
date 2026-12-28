@@ -1,11 +1,11 @@
-# BookedOS 1.0.1 for the Boox Palma
+# BookedOS 1.0.2 for the Boox Palma
 
-The first public release for the Boox Palma, first generation. A test release. Build 2026122704, LineageOS 24 base (Android 17),
+The first public release for the Boox Palma, first generation. A test release. Build 2026122705, LineageOS 24 base (Android 17),
 no Google. Installer 0.1. Built 2026-12-27.
 
-Kit: `palma1-bookedos-1.0.1-installer.zip`, 1,099,731,091 bytes,
-sha256 `e8eefc67731c21fb5c95367699c929e7b6ba8e9b2525fa7d053bbd03b8d040a3`. Download it from the
-[release](https://github.com/bookedos/bookedos-palma/releases/tag/v1.0.1).
+Kit: `palma1-bookedos-1.0.2-installer.zip`, 1,099,721,370 bytes,
+sha256 `73bdfce6cd28a7a913d878fcd1fd22daebb764c50df72af47a25807353522eb2`. Download it from the
+[release](https://github.com/bookedos/bookedos-palma/releases/tag/v1.0.2).
 
 ## Which devices
 
@@ -21,11 +21,18 @@ Palma 2 Pro.
 - **Buttons.** Volume up, volume down, the left button and power: a tap and a hold for each.
 - **Everyday apps.** Reader, Notes, Keyboard, Feeds, Weather, Clock, Calculator, Files, Blocker and a browser, laid out for the
   Palma's narrow screen.
-- **Sleep.** A cover's wake-up, and sleep with the sensors off: about half the standby drain measured before that.
+- **Sleep.** Closing the cover puts it to sleep and opening it wakes it. After 30 minutes asleep it goes into deep sleep: the cover
+  sensor, Wi-Fi and Bluetooth are off, and only the power button wakes it. The Quick Panel says so and shows how to turn it off.
+- **Battery.** Android's idle mode is on. With the screen on and nothing happening, the system's own work fell from about 21% of
+  one processor core to about 3.5%. Services for parts the Palma does not have, such as mobile calling and NFC, are stopped.
+- **Quiet start.** Location and Bluetooth are off until you turn them on. The Palma has no GPS.
 - **Installer.** Checks the Palma, backs up all of it, installs, and puts a backup back.
 
 ## Known limits
 
+- Overnight battery use has not been measured on this version yet.
+- Closing the cover takes about 4 seconds to put it to sleep.
+- The screen cannot be mirrored to a TV.
 - There is no updater on the device. A newer version is installed with the computer, and that erases the Palma again.
 - The camera's live picture can still show a faint trace of what was there before when you move after holding still.
 - Unlocking a locked Palma has never been tried. More under
