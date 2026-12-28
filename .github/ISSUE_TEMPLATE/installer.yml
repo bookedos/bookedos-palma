@@ -1,6 +1,6 @@
 name: Installer problem
 description: Checking, backing up, installing, restoring or the first start went wrong
-labels: [bug, installer]
+labels: [bug]
 body:
   - type: markdown
     attributes:
