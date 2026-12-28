@@ -127,9 +127,13 @@ To look around without a Palma, add `--dry-run`: the same menu with a pretend on
 - Getting into EDL mode when the Palma does not start.
 - Windows and Linux with a real Palma connected.
 
+If something goes wrong, please send the newest file in the `logs` folder with an
+[Installer problem](https://github.com/bookedos/bookedos-palma/issues/new?template=installer.yml). Serial numbers and your user
+name are taken out. Never send anything from the `backups` folder: it holds everything on your Palma.
+
 ## What is left out on purpose
 
-Placeholders, so nobody looks for them: **Update this installer** · **Send a log** ·
+Placeholders, so nobody looks for them: **Update this installer** · **Send a log** from the menu ·
 **First-start check** · **Install from the web browser** · **Fastboot**. None of these is in this kit.
 
 ## For the maintainer

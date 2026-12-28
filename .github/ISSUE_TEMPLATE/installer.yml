@@ -1,0 +1,38 @@
+name: Installer problem
+description: Checking, backing up, installing, restoring or the first start went wrong
+labels: [bug, installer]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If a job stopped halfway, leave the cable in, do not hold the power button, and choose the same job again first.
+        Never attach anything from the `backups` folder: it holds everything on your Palma.
+  - type: input
+    id: version
+    attributes:
+      label: Installer version
+      description: From the name of the zip, for example 1.0.3
+    validations: { required: true }
+  - type: dropdown
+    id: computer
+    attributes:
+      label: Computer
+      options: [macOS, Windows, Linux]
+    validations: { required: true }
+  - type: input
+    id: firmware
+    attributes:
+      label: Boox firmware before the install
+      description: The version Boox's settings showed, if you know it
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you chose in the menu, the last lines it showed, and what the Palma's screen shows. A photo helps.
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: Drag in the newest `session-....log` from the `logs` folder inside the installer's folder. Serial numbers and your user name are already taken out; read it through before you post it.
+    validations: { required: true }

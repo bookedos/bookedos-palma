@@ -24,3 +24,8 @@ body:
     id: steps
     attributes:
       label: Steps to make it happen again
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: If you can, `adb logcat -d > palma-log.txt` right after it happened. It can hold app, file and Wi-Fi names, so read it before you post it.

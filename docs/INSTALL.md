@@ -82,3 +82,30 @@ Wi-Fi.
 Leave the cable in, do not hold the power button, and choose the same job again: a stopped install is finished, or
 **Restore a backup** puts the old system back. A partly written Palma does not start, on purpose. More in
 [the installer's guide](../installer/README.md#if-a-job-was-interrupted) and [RECOVERY.md](RECOVERY.md).
+
+## Send a log
+
+If the installer or the first start goes wrong, please report it: open an
+[Installer problem](https://github.com/bookedos/bookedos-palma/issues/new?template=installer.yml) and attach the newest
+`session-....log` from the `logs` folder inside the installer's folder. A new one is written each time the installer starts.
+Serial numbers and your user name are taken out; read it through before you post it. **Never send anything from the `backups`
+folder:** it holds everything on your Palma.
+
+For a problem after the install, use
+[Bug report](https://github.com/bookedos/bookedos-palma/issues/new?template=bug.yml). With USB debugging on, this saves the
+system's log right after it happens:
+
+    adb logcat -d > palma-log.txt
+
+That one is not cleaned: it can hold app, file and Wi-Fi names, so read it before you post it.
+
+## Not known yet
+
+BookedOS has been installed from this kit on **one Palma**, already unlocked, from a Mac. Not tried yet, so expect surprises and
+send the log:
+
+- Any other Palma.
+- Unlocking a locked Palma.
+- Windows or Linux with a real Palma connected.
+- Carrying on after the cable was pulled in the middle of a write.
+- Getting into EDL mode when the Palma does not start.

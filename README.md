@@ -94,7 +94,7 @@ built from.
 
 ## Contributing
 
-Issues and pull requests are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md). Security problems go to
+Something went wrong while installing? [Send the log](docs/INSTALL.md#send-a-log). Issues and pull requests are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md). Security problems go to
 [SECURITY.md](SECURITY.md), not to issues.
 
 ## Support the work

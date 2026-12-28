@@ -39,5 +39,23 @@ Palma 2 Pro.
 - There is no updater on the device. A newer version is installed with the computer, and that erases the Palma again.
 - A photo of your own as wallpaper looks harsh in Light theme: nearly black and white.
 - The camera's live picture can still show a faint trace of what was there before when you move after holding still.
-- Unlocking a locked Palma has never been tried. More under
-  [Not proven yet](../../installer/README.md#not-proven-yet).
+- The wait of 30 minutes before deep sleep has not been watched from start to finish on this version.
+
+## Not known yet about the installer
+
+This is a test release. It has been installed from this kit on one Palma, already unlocked, from a Mac. Not tried yet:
+
+- Any other Palma.
+- Unlocking a locked Palma.
+- Windows or Linux with a real Palma connected.
+- Carrying on after the cable was pulled in the middle of a write.
+- Getting into EDL mode when the Palma does not start.
+
+Make the whole backup first, and keep it.
+
+## If something goes wrong, send the log
+
+Open an [Installer problem](https://github.com/bookedos/bookedos-palma/issues/new?template=installer.yml) and attach the newest
+`session-....log` from the `logs` folder inside the installer's folder. Serial numbers and your user name are taken out; read it
+through before you post it. Never send anything from the `backups` folder: it holds everything on your Palma. More, also for
+problems after the install: [INSTALL.md](../INSTALL.md#send-a-log).
