@@ -32,7 +32,7 @@ LAYER = [  # (source in device/palma, path in the image, file whose mode/owner/l
     ("epdbridge.device", "/system/etc/epdbridge.device", "/system/etc/hosts"),   # epdbridge's device profile: palma1
     ("palma-hardware.xml", "/system/etc/sysconfig/palma-hardware.xml", "/system/etc/sysconfig/bookedclock.xml"),   # no fingerprint reader
     # 2026-12-27: location and Bluetooth off on a fresh device (device/palma/overlay-defaults)
-    ("../../downloads/palma-overlays/BooxOsDefaultsOverlay.apk", "/system/system_ext/overlay/BooxOsDefaultsOverlay.apk", "/system/system_ext/overlay/BooxOsRotationOverlay.apk", "8c88e29aa51d6c5d"),
+    ("../../downloads/palma-overlays/BooxOsDefaultsOverlay.apk", "/system/system_ext/overlay/BooxOsDefaultsOverlay.apk", "/system/system_ext/overlay/BooxOsRotationOverlay.apk", "bcfd4526469f51cc"),
     # 2026-11-20: ebcmin and palettewatch retired from the image: the shared epdbridge with the Palma profile refreshes
     # the panel and keeps the palette (their sources stay in device/palma; image palma-trial4-layer4 is the fallback)
 ]
@@ -49,7 +49,7 @@ REPLACE = [  # (local file, path in the image, sha256 prefix)
     ("downloads/palma-overlays/BooxOsSettingsOverlay.apk", "/system/system_ext/overlay/BooxOsSettingsOverlay.apk", "2a0c48e0b44ce59b"),   # 2026-11-23: setup's Wi-Fi footer white (was 2bdbdd27f8e18f6a)
     ("downloads/palma-overlays/BooxOsLineageSetupWizardOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSetupWizardOverlay.apk", "f0c085086a0ff503"),   # 2026-12-27: no location page
     ("downloads/palma-overlays/BooxOsLineageSystemUiOverlay.apk", "/system/system_ext/overlay/BooxOsLineageSystemUiOverlay.apk", "91f4405948de49dc"),
-    ("downloads/palma-overlays/BooxOsRotationOverlay.apk", "/system/system_ext/overlay/BooxOsRotationOverlay.apk", "9cec586680c02e7e"),   # 2026-12-27: Android's idle mode on
+    ("downloads/palma-overlays/BooxOsRotationOverlay.apk", "/system/system_ext/overlay/BooxOsRotationOverlay.apk", "842dc2016802b2b6"),   # 2026-12-27: Android's idle mode on
     # setup's welcome page at the Palma's size (2026-11-21: the rolling wordmark; device/palma/welcome, built by
     # tools/palma_welcome.sh). Since 2026-11-22 the recipe carries the Go 7's (same package, static in its overlay config).
     ("downloads/palma-overlays/BooxOsLineageSetupWizardWelcome.apk", "/system/system_ext/overlay/BooxOsLineageSetupWizardWelcome.apk", "31401084ca21db99"),

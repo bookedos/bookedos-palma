@@ -3,4 +3,6 @@
     <!-- 2026-12-27 (asked for): location off (no GPS on this device) and Bluetooth off, each until it is turned on -->
     <bool name="def_bluetooth_on">false</bool>
     <integer name="def_location_mode">0</integer>
+    <!-- 2026-12-27 (asked for): the screen goes off after 1 minute without a touch. LineageOS says the same today; said here so it stays -->
+    <integer name="def_screen_off_timeout">60000</integer>
 </resources>

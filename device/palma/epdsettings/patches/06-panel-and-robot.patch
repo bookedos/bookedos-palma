@@ -1,0 +1,88 @@
+diff -ruN -U2 a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-27 19:28:40
++++ b/app/build.gradle.kts	2026-12-27 20:38:40
+@@ -18,6 +18,6 @@
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 28
+-        versionName = "0.1.25"
++        versionCode = 31
++        versionName = "0.1.28"
+     }
+ 
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/BooxWallpaper.kt b/app/src/main/java/com/bookedos/epdsettings/BooxWallpaper.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/BooxWallpaper.kt	2026-12-27 19:28:40
++++ b/app/src/main/java/com/bookedos/epdsettings/BooxWallpaper.kt	2026-12-27 20:38:40
+@@ -159,6 +159,23 @@
+             art = UserPictures.wallpaperBitmap(this@BooxWallpaper).also { custom = it != null }
+                 ?: resources.openRawResource(R.raw.wallpaper).use { BitmapFactory.decodeStream(it) }   /* closed: each engine left one asset stream open */
++            if (Device.palma && !custom) art = art?.let { forPalma(it) }
+             artLight = art?.let { ThemePictures.light(it) } ?: true
+         }
++        /* The Palma's home screen has a contrast in Light theme (the display service's look_tick: slope 3, white from 150), and
++           it reaches the glass twice: SurfaceFlinger draws it into the picture and the display hardware applies the same
++           matrix again (its PCC block, read back 2026-12-27; a dump of the picture shows only the first). Together: slope 9,
++           white from 115. The robot's greys, 170 and 212, all became white, so it was gone as soon as its turn, drawn in
++           black, had ended. They are stored for both passes, so its outline reaches the glass as 102 and its shading as 153,
++           as strong on white as the dark picture's 153 and 102 on black. */
++        private fun forPalma(b: Bitmap): Bitmap {
++            val out = b.copy(Bitmap.Config.ARGB_8888, true) ?: return b
++            val row = IntArray(out.width)
++            for (y in 0 until out.height) {
++                out.getPixels(row, 0, row.size, 0, y, row.size, 1)
++                for (x in row.indices) { val g = row[x] and 0xff; if (g < 250) { val d = 255 - g; val ink = if (d <= 43) d * 102 / 43 else 102 + (d - 43) * 51 / 42; val v = maxOf(0, HOME_WHITE - ink / HOME_SLOPE); row[x] = (0xff shl 24) or (v shl 16) or (v shl 8) or v } }
++                out.setPixels(row, 0, row.size, 0, y, row.size, 1)
++            }
++            b.recycle(); return out
++        }
+ 
+         /** A new picture: read, then drawn in the tone the setting asks for, the colours told again. */
+@@ -219,4 +236,6 @@
+ 
+ private const val TURN_MS = 4200L
++private const val HOME_WHITE = 115   /* the display service's stock_white_sys 150 and stock_contrast_sys 300 %, applied twice */
++private const val HOME_SLOPE = 9
+ private const val WAKE_WINDOW_MS = 15_000L    /* a home screen this soon after the screen wakes gets the turn */
+ private const val BOOT_WINDOW_MS = 180_000L   /* the first home screen after a boot, which can take a while to settle */
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-27 19:28:40
++++ b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-27 19:28:40
+@@ -22,4 +22,5 @@
+     companion object {
+         @Volatile private var instance: EinkEventService? = null
++        fun panelDrawn(cls: String) { instance?.panelDrawn(cls) }
+         /** One screenful scroll as a swipe, by the configured distance; header/footer bands are kept out of the swipe. */
+         fun scroll(down: Boolean, pkg: String) { instance?.doScroll(down, pkg) }
+@@ -69,4 +70,11 @@
+ 
+     private var lastWindow = ""
++    /** The Quick Panel has drawn its first frame: said at once, about 70 ms before Android's own window event for it. */
++    private fun panelDrawn(cls: String) {
++        val key = "$packageName/$cls"
++        appWindow = packageName to cls
++        if (key == lastWindow) return
++        lastWindow = key; emit(this, "WINDOW $packageName $cls keyguard=${keyguardUp()}")
++    }
+     /* The config is re-read on every scroll gesture and every overlay refresh; parsing it each time
+        is wasted work when the file has not changed, so it is cached on the file's stamp and size. */
+@@ -209,5 +217,10 @@
+                         opened = true
+                         val right = e.rawX > screenWidth() / 2   /* the width now: after a rotation dm still held the old one */
+-                        emit(this, if (right) "OPEN_PANEL" else "OPEN_SHADE"); Log.i("EinkEvents", "edge strip swipe -> ${if (right) "quick panel" else "notifications"}")
++                        /* the panel is started here, in this process: the display service's own command took a tenth of a second more.
++                           Already up (the swipe says it cannot be seen): the display service paints it again. */
++                        val started = right && Device.palma && !lastWindow.endsWith(".QuickPanelActivity") && try {
++                            startActivity(Intent(this, QuickPanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)); true
++                        } catch (e: Exception) { Log.w("EinkEvents", "quick panel", e); false }
++                        emit(this, if (started) "OPEN_PANEL started" else if (right) "OPEN_PANEL" else "OPEN_SHADE"); Log.i("EinkEvents", "edge strip swipe -> ${if (right) "quick panel" else "notifications"}")
+                     }
+                 }
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-27 19:28:40
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-27 19:28:40
+@@ -583,4 +583,5 @@
+         paintStatus()
+         setContentView(frame)
++        if (Device.palma) frame.viewTreeObserver.registerFrameCommitCallback { later.post { if (!isFinishing) EinkEventService.panelDrawn(QuickPanelActivity::class.java.name) } }
+     }
+ 

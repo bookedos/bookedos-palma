@@ -9,4 +9,8 @@
     <integer name="device_idle_inactive_to_ms">600000</integer>
     <!-- no shadow under the bar over selected text: grey dirt on e-paper (2026-12-27) -->
     <dimen name="text_edit_floating_toolbar_elevation">0dp</dimen>
+    <!-- 2026-12-27 ("screen times out", asked for 1 minute): Android turns the screen off 7 s after it lies face down. The
+         Palma's accelerometer is mounted the other way round (z reads -9.87 with the screen up), so it did that to a Palma
+         lying screen up, whatever the timeout. -->
+    <bool name="config_flipToScreenOffEnabled">false</bool>
 </resources>

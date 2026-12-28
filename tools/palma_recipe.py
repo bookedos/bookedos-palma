@@ -71,8 +71,8 @@ ADDITIONS = [
     #    release work) stay as they are. Drop this addition once the shared recipe pins builds that include it.
     #    Test system 33 (2026-12-02): the left button and power button slots (daemon = test system 31's plus only that change) on the Buttons page (E-Ink Settings 0.1.6).
     ('        bridge_bin, settings_apk = f"{CP4A_INPUTS}/epdbridge", f"{CP4A_INPUTS}/EpdSettings.apk"',
-     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.99a43f07d21b", '
-     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.38680e84d0f8"'),
+     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.df0c008a1c9d", '
+     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.086cf01a7d41"'),
     # 8. (2026-12-26) Weather 1.1.8 and Feeds 0.1.2: the shared apps with the Palma's narrow-screen fixes (device/palma/apps)
     ('(f"{BASE}/apps/weather/dist/bookedweather-1.1.7.apk", "BookedWeather", "1c2047bd40a6")',
      f'("{ROOT}/downloads/palma-inputs/weather.apk.d4bb81161b39", "BookedWeather", "d4bb81161b39")'),
@@ -85,8 +85,8 @@ ADDITIONS = [
 # pins of the Palma inputs above (sha256, first 16): checked before the recipe runs
 PINS = {f"{ROOT}/downloads/palma-base/modules2/boox-tethering-ginkgo.capex": "d69e5c742045a4af",
         f"{ROOT}/downloads/palma-base/inputs/Jelly.apk": "9564d5b07d30",
-        f"{ROOT}/downloads/palma-inputs/epdbridge.99a43f07d21b": "99a43f07d21b",
-        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.38680e84d0f8": "38680e84d0f8"}
+        f"{ROOT}/downloads/palma-inputs/epdbridge.df0c008a1c9d": "df0c008a1c9d",
+        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.086cf01a7d41": "086cf01a7d41"}
 
 SF = "/system/bin/surfaceflinger"
 SF_ORIG = "f968ef531a918741428b4b89f06df064d6dbdacd2018b4163ba1ed062834cbe2"
@@ -95,8 +95,9 @@ SF_PATCHED = "fbe81272c6d5a6ed2439571164224037c66a3a48992299dba2e549ddfcd0a1ab"
 
 def palma_colour_matrix(img, cmds, work, debugfs, put):
     """Boox puts a contrast on every picture before the panel gets it. Here the daemon asks SurfaceFlinger for the same with
-    its colour matrix (call 1015), but this display's driver says it applies the matrix itself and does nothing, so the GPU
-    skips it. Display::getSkipColorTransform() const (file offset 0x3c72c0) is made to answer no: the GPU then does it.
+    its colour matrix (call 1015), but this display's driver says it applies the matrix itself, so the GPU skips it. Display::getSkipColorTransform() const (file offset 0x3c72c0) is made to answer no: the GPU then does it as well.
+    The hardware applies it too (found 2026-12-27, docs/research/STOCK-REFRESH.md), so the glass gets the contrast twice; the
+    look was approved that way.
     Only the pinned build of LineageOS 24.0 ginkgo 20261118 is patched. Tried live on test system 43, 2026-12-27."""
     import hashlib
     local = f"{work}/surfaceflinger"; debugfs(img, f"dump {SF} {local}"); d = bytearray(open(local, "rb").read())

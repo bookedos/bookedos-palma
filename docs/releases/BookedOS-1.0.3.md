@@ -1,11 +1,11 @@
-# BookedOS 1.0.2 for the Boox Palma
+# BookedOS 1.0.3 for the Boox Palma
 
-The first public release for the Boox Palma, first generation. A test release. Build 2026122705, LineageOS 24 base (Android 17),
+The first public release for the Boox Palma, first generation. A test release. Build 2026122706, LineageOS 24 base (Android 17),
 no Google. Installer 0.1. Built 2026-12-27.
 
-Kit: `palma1-bookedos-1.0.2-installer.zip`, 1,099,721,370 bytes,
-sha256 `73bdfce6cd28a7a913d878fcd1fd22daebb764c50df72af47a25807353522eb2`. Download it from the
-[release](https://github.com/bookedos/bookedos-palma/releases/tag/v1.0.2).
+Kit: `palma1-bookedos-1.0.3-installer.zip`, 1,099,716,283 bytes,
+sha256 `fabf7fac6ee7ac97458269832351a46ce173fd50ca38874db2c620999f60f064`. Download it from the
+[release](https://github.com/bookedos/bookedos-palma/releases/tag/v1.0.3).
 
 ## Which devices
 
@@ -25,6 +25,9 @@ Palma 2 Pro.
   sensor, Wi-Fi and Bluetooth are off, and only the power button wakes it. The Quick Panel says so and shows how to turn it off.
 - **Battery.** Android's idle mode is on. With the screen on and nothing happening, the system's own work fell from about 21% of
   one processor core to about 3.5%. Services for parts the Palma does not have, such as mobile calling and NFC, are stopped.
+- **Quick Panel.** A swipe down on the right side opens it: light, refresh choices, rotation and switches. It is on the screen
+  about a third of a second after the swipe.
+- **Screen timeout.** One minute, until you change it.
 - **Quiet start.** Location and Bluetooth are off until you turn them on. The Palma has no GPS.
 - **Installer.** Checks the Palma, backs up all of it, installs, and puts a backup back.
 
@@ -34,6 +37,7 @@ Palma 2 Pro.
 - Closing the cover takes about 4 seconds to put it to sleep.
 - The screen cannot be mirrored to a TV.
 - There is no updater on the device. A newer version is installed with the computer, and that erases the Palma again.
+- A photo of your own as wallpaper looks harsh in Light theme: nearly black and white.
 - The camera's live picture can still show a faint trace of what was there before when you move after holding still.
 - Unlocking a locked Palma has never been tried. More under
   [Not proven yet](../../installer/README.md#not-proven-yet).

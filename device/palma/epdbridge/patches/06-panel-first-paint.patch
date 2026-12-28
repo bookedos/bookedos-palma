@@ -1,0 +1,122 @@
+--- a/epdbridge.c	2026-12-27 19:28:40
++++ b/epdbridge.c	2026-12-27 19:48:19
+@@ -2117,4 +2117,5 @@
+ #define ABOX_PKG_LIFE 8.0
+ static int cfg_anim_full = 0;   /* anim_full=1: each box update drives every pixel of the box (DU full: a clean of the box with no flash), not only the changed ones */
++static double abox_rest_at = 0;   /* the box went off here and its still picture has not had its quality pass yet */
+ static int abox_pending = 0, abox_was_on = 0; static double abox_busy_until = 0, abox_on_at = 0; static long abox_sends = 0, abox_frames = 0;
+ static int cfg_mask_first = 1;   /* key mask_first: 0 paints every segment into the live buffer as well (the old way) */
+@@ -5713,5 +5714,6 @@
+         } else {
+             hold_until = now() + 1.2; hold_paint_on_expiry = 1;
+-            { char cmd[512]; snprintf(cmd, sizeof cmd, "/system/bin/cmd statusbar collapse >/dev/null 2>&1; /system/bin/am start -n com.bookedos.epdsettings/.QuickPanelActivity%s%s >/dev/null 2>&1 &", over_pkg_arg()[0] ? " --es pkg " : "", over_pkg_arg()); system(cmd); }   /* the app it opens over (R3.2) */
++            if (strstr(ev, " started")) system("/system/bin/cmd statusbar collapse >/dev/null 2>&1 &");   /* E-Ink Settings started it itself, a tenth of a second sooner */
++            else { char cmd[512]; snprintf(cmd, sizeof cmd, "/system/bin/cmd statusbar collapse >/dev/null 2>&1; /system/bin/am start -n com.bookedos.epdsettings/.QuickPanelActivity%s%s >/dev/null 2>&1 &", over_pkg_arg()[0] ? " --es pkg " : "", over_pkg_arg()); system(cmd); }   /* the app it opens over (R3.2) */
+             if (shade_open) { shade_open = 0; system("/system/bin/cmd statusbar send-disable-flag statusbar-expansion quick-settings >/dev/null 2>&1 &"); }
+             fprintf(stderr, "epdbridge: quick panel\n");
+@@ -7244,4 +7246,5 @@
+    written its own matrix; the same matrix twice draws nothing. */
+ static double look_dark_at = 0;   /* the display was last off or asleep */
++static int panel_front(void);
+ static void look_tick(int again) {
+     if (!IS_PALMA || !sf_overlays_off) return;
+@@ -7253,4 +7256,6 @@
+     int want = slope && !cfg_refresh_experimental && !stock_finder() && !sys_dark_on() && cur_dark <= 0 && !cur_invert && cur_enh == ENH_OFF && !page_dark ? slope * 1000 + white : 0;   /* both numbers in one: 300150 = slope 3.00, white from 150 */
+     if (in_keyguard && want && look_sent > 0 && t - look_dark_at < 1.5) return;   /* waking: no other look for the moment before the unlock, it would be the wake's first picture and a second repaint */
++    int set_off = cfg_refresh_experimental || sys_dark_on() || cur_invert || cur_enh != ENH_OFF;   /* a setting turned it off, also from the panel itself: at once */
++    if (panel_front() && look_sent >= 0 && want != look_sent && !(set_off && look_sent > 0)) return;   /* the Quick Panel is black on white, the same under any contrast: it keeps the one of the screen under it (each change repainted the whole screen twice, on opening and on closing) */
+     if ((want == look_sent && !(again && want)) || t < retry) return;
+     double k = slope / 100.0, off = 1.0 - k * white / 255.0, r = k * 0.299, g = k * 0.587, bl = k * 0.114; char cmd[400], b[256] = {0};
+@@ -9172,9 +9177,10 @@
+ 
+ static int pending = 0;   /* rx..rh holds a detected change that has not been drawn yet */
++static int merge_fb = 0;   /* panel_early: the Quick Panel's first frame is looked for in the plane, as any other screen's; our pages' own detector takes a screenshot (0.33 s) */
+ static int detect_merge(void) {
+     /* look for new changes and keep any undrawn rectangle inside the box, so a change seen
+        while the panel was busy is never lost to a later, empty comparison */
+     unsigned px = rx, py = ry, pw = rw, ph = rh; int had = pending;
+-    int d = detect_region();
++    int d = merge_fb ? detect_region_fb() : detect_region();
+     if (had) {
+         if (d) { unsigned x1 = rx + rw > px + pw ? rx + rw : px + pw, y1 = ry + rh > py + ph ? ry + rh : py + ph; if (px < rx) rx = px; if (py < ry) ry = py; rw = x1 - rx; rh = y1 - ry; }
+@@ -10292,13 +10298,22 @@
+    between keys; while typing, the type_wave DU paints and the one GC16 pass after the keys stop carry the field instead. */
+ static int keys_tap(void) { return (kb_file >= 0 ? kb_file : ime_was_up) && type_down_low && type_down_at > 0 && now() - type_down_at < 2.0; }
++/* panel_early (2026-12-27: "quick settings is slow to display on swipe down"): the Quick Panel gets the first paint every
++   other new screen gets. As one of our own pages it waited for the settle and its screenshot, half a second after it had
++   been drawn. It opens under a finger still on the glass, so the touch does not hold it back; the clean after it waits
++   for the lift as before. */
++#define PANEL_HEAD 160   /* the panel's title ends above this, in screen pixels from the top (upright) */
++static int panel_front(void) { return IS_PALMA && own_ui && !strcmp(enh_fg_pkg, "com.bookedos.epdsettings") && strstr(enh_fg_cls, "QuickPanelActivity") != NULL; }
+ static int light_early_ok(void) {
+-    return !clean_manual && cfg_light_early && cfg_light_sys && !suw_quiet() && !night_theme_now() && !keys_tap() && !in_keyguard && !own_ui && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
++    return !clean_manual && cfg_light_early && cfg_light_sys && !suw_quiet() && (!night_theme_now() || panel_front()) && !keys_tap() && !in_keyguard && (!own_ui || panel_front()) && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
+         !secure_guard_on() && !pen_down && !screen_off && !sleeping && !wipe_owed && light_second_at == 0 && !ink_owed;
+ }
+ static void light_early_try(double t) {
+     if (t > dark_early_until) { dark_early_until = 0; return; }
+-    if (t < busy_until || driver_busy(t) || t_down || coord_hold(t)) return;
+-    if (!detect_merge() || !light_big(rw, rh, SCREEN_W, SCREEN_H)) return;
+-    if (!plot_fb() || plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 50)) { dark_early_until = 0; return; }   /* a dark page: not this path */
++    int panel = panel_front();
++    if (t < busy_until || driver_busy(t) || (t_down && !panel) || coord_hold(t)) return;
++    merge_fb = panel; int seen = detect_merge(); merge_fb = 0;
++    if (!seen || !light_big(rw, rh, SCREEN_W, SCREEN_H)) return;
++    if (panel && PANEL_ROT == 3 && rx > PANEL_HEAD) return;   /* a last frame of the screen under it (the robot): the panel's own changes its title as well */
++    if (!plot_fb() || (!panel && plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 50))) { dark_early_until = 0; return; }   /* a dark page: not this path; the Quick Panel in Dark theme takes it too */
+     dark_early_until = 0;
+     if (cfg_dark_early_cut > 0) { cut_set(cfg_dark_early_cut); cut_restore_at = now() + 0.3; }
+@@ -12079,6 +12094,21 @@
+                 if (on) { abox_sends = abox_frames = 0; abox_pending = 0; abox_on_at = t; abox_hist_n = 0; abox_hist_i = 0; fprintf(stderr, "epdbridge: anim_box: %s in front, its box %u,%u %ux%u goes out in DU per frame\n", fg_pkg, abox_l, abox_t, abox_w, abox_h); }
+                 else fprintf(stderr, "epdbridge: anim_box: off (%ld frames, %ld updates)\n", abox_frames, abox_sends);
++                abox_rest_at = IS_PALMA && !on && abox_sends > 0 && !strcmp(fg_pkg, "com.android.launcher3") && !screen_off && !sleeping && !in_keyguard ? t : 0;
+                 abox_was_on = on;
+             }
++            /* The robot's turn is over: its still picture, drawn 0.25 s after the box is off, always gets one quality pass of the
++               box (2026-12-27: "the wallpaper vanishes after doing its spin"). Left to the settle it often got none: that
++               compares the picture with the one before the turn, finds the same, and leaves the last turning frame on the glass. */
++            if (abox_rest_at > 0) {
++                if (on || screen_off || sleeping || in_keyguard || strcmp(fg_pkg, "com.android.launcher3") || light_sys_at > abox_rest_at || t - abox_rest_at > 3.0) abox_rest_at = 0;
++                else if (t - abox_rest_at >= 0.4 && t - last_frame >= 0.08 && t >= busy_until && !driver_busy(t)) {
++                    if (refresh_rect(WAVE_GC16, 1, abox_l, abox_t, abox_w, abox_h) == 0) {
++                        abox_rest_at = 0; busy_until = now() + wave_gate(WAVE_GC16);
++                        if (regions) detect_region_fb();
++                        pending = 0; dirty = 0; burst = 0; light_ref_take();
++                        fprintf(stderr, "epdbridge: anim_box: the still picture after it, one GC16 full of the box\n");
++                    }
++                }
++            }
+             /* the page's first 1.5 s go the usual way, so the whole page reaches the glass first (the box alone took the
+                opening frames, and the rest of the screen kept the screen before) */
+@@ -12100,4 +12130,6 @@
+             }
+         }
++        /* panel_early: its only frame can come before its window is known, or while the panel is busy: looked at again */
++        if (!changed && dark_early_until > 0 && panel_front() && light_early_at == 0) { static double at = 0; if (t - at >= 0.03) { at = t; light_early_try(t); } }
+         double f0 = now();
+         if (changed && !first) {
+@@ -12131,5 +12163,5 @@
+             if (burst == 1) burst_t0 = t;
+             if (wipe_arm_until > 0) pre_wipe_try(t);   /* pre_wipe: is this the tap's new screen? */
+-            if (dark_early_until > 0 && !(cfg_switch_one && sys_dark_on() && (t - light_fg_at < 1.5 || t < switch_hold_until))) { if (night_theme_now()) dark_early_try(t); else light_early_try(t); }   /* switch_one: no early paint and no second clean during a switch */   /* dark_early / light_early: the first big frame to the glass now */
++            if (dark_early_until > 0 && (panel_front() || !(cfg_switch_one && sys_dark_on() && (t - light_fg_at < 1.5 || t < switch_hold_until)))) { if (night_theme_now() && !panel_front()) dark_early_try(t); else light_early_try(t); }   /* switch_one: no early paint and no second clean during a switch */   /* dark_early / light_early: the first big frame to the glass now */
+             pen_pump();
+             if (plot_flush(t, 1)) ering_eager_at = 0; qreq_frame = 1; dry_frame = 1;   /* a fresh frame: the app has drawn under the finger, send those tiles */ if (want_full == 2) want_full = 1; if (sleep_stage == 2) sleep_frames++;
+@@ -12584,7 +12616,7 @@
+         }
+         /* light_early: the light clean once the drawing stops (light_sys_send: the tiers, the box, the passes) */
+-        if (light_early_at > 0 && (screen_off || sleeping || night_theme_now() || t - light_early_at > 3.0)) light_early_at = 0;
++        if (light_early_at > 0 && (screen_off || sleeping || (night_theme_now() && !panel_front()) || t - light_early_at > 3.0)) light_early_at = 0;
+         else if (light_early_at > 0 && !t_down && !pen_down && t >= busy_until && !driver_busy(t) && !coord_hold(t)
+-                 && (t - last_frame > light_quiet() || (t - last_sent > 0.15 && t - last_frame > 0.03 && t_last_ev < last_sent && t - de_check_at > 0.03 && (de_check_at = t, 1) && !detect_merge()))) {
++                 && (t - last_frame > light_quiet() || (t - last_sent > 0.15 && t - last_frame > 0.03 && t_last_ev < last_sent && t - de_check_at > 0.03 && (de_check_at = t, merge_fb = panel_front(), 1) && !({ int m = detect_merge(); merge_fb = 0; m; })))) {
+             if (pending && rw > 0) { unsigned x1 = de_l + de_w > rx + rw ? de_l + de_w : rx + rw, y1 = de_t + de_h > ry + rh ? de_t + de_h : ry + rh; if (rx < de_l) de_l = rx; if (ry < de_t) de_t = ry; de_w = x1 - de_l; de_h = y1 - de_t; }
+             pending = 0;
+@@ -12801,5 +12833,6 @@
+         { static double twp = 0; double dt = twp > 0 && t - twp < 0.2 ? t - twp : 0; twp = t;
+           if (dirty && keys_now && !STROKING) { if (!sg_coord) tw_ledger += dt; else if (t < busy_until) tw_busy += dt; else if (!sg_quiet) tw_debounce += dt; } }
+-        if (dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && sg_coord && sg_quiet && t >= busy_until && !driver_busy(t) && !page_hold_waits(t, page_hold_until, paints_own_pages())
++        int panel_owed = light_early_at > 0 && panel_front();   /* the Quick Panel's own clean is on its way (3 s at most): the settle before it sent the same picture once more, and a flash of its own came seconds later */
++        if (dirty && !panel_owed && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && sg_coord && sg_quiet && t >= busy_until && !driver_busy(t) && !page_hold_waits(t, page_hold_until, paints_own_pages())
+             && !(early_cap_wait(t, last_frame) && !(finish_ready && !cfg_finish_cap) && !never_settles && !typing_due && !pattern_due && !((cfg_flash_changed == 2 ? cfg_ink_fast : cfg_light_fast) && glass_ok && !ink_owed && !wipe_owed && light_scope_now(t) && !own_ui) && !(cfg_dark_fast && night_theme_now() && !own_ui && !owned_pkg(fg_pkg) && dc_l < 0) && (early_waits++, 1))) {   /* dark_fast: the dark clean goes from the plane, the capture is not waited for */   /* PIN pad: shorter settle, its frames are few and small; early_cap: its capture is nearly in, the settle waits for it (0.45 s at most) */
+             settle_quiet_used = (in_keyguard ? 100 : dark_settle_ms()) / 1000.0; settle_gate_was = busy_until; settle_drv_holds = drv_busy_holds;

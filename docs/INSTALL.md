@@ -26,12 +26,12 @@ This is a test release. Everything here was done on one Palma, from a Mac. The i
 
 ## 1. Get the installer
 
-Download `palma1-bookedos-1.0.2-installer.zip` from the
+Download `palma1-bookedos-1.0.3-installer.zip` from the
 [releases page](https://github.com/bookedos/bookedos-palma/releases). The release notes give its SHA-256. To check it:
 
-    shasum -a 256 palma1-bookedos-1.0.2-installer.zip
+    shasum -a 256 palma1-bookedos-1.0.3-installer.zip
 
-On Windows: `certutil -hashfile palma1-bookedos-1.0.2-installer.zip SHA256`. Unpack it onto the computer's own drive, not a
+On Windows: `certutil -hashfile palma1-bookedos-1.0.3-installer.zip SHA256`. Unpack it onto the computer's own drive, not a
 USB stick.
 
 - **macOS:** double-click `Start on Mac.command`. If macOS cannot check the file: System Settings > Privacy & Security >
