@@ -398,6 +398,10 @@ int main(void) {
         CHECK("auto: a lift never seen is not a scroll that never ends", !auto_scrolling(1, 0, 9000, 0) && !auto_scrolling(0, 1, 9000, 0));
         CHECK("auto: the full clean waits for its count and for quiet", !auto_clean_due(9, 10, 5000, 3000) && !auto_clean_due(10, 10, 2999, 3000) && auto_clean_due(10, 10, 3000, 3000) && !auto_clean_due(99, 0, 9000, 3000)); }
     }
+    CHECK("cover: after a sleep the cover caused, any opening counts", cover_opening(0, 0.1) && cover_opening(0, 5) && cover_opening(0, -1));
+    CHECK("cover: after any other sleep, near for a second is a closed cover", cover_opening(1, 1.0) && cover_opening(1, 600));
+    CHECK("cover: a hand passing over the sensor wakes nothing", !cover_opening(1, 0.99) && !cover_opening(1, 0));
+    CHECK("cover: near for an unknown time wakes nothing after a sleep the cover did not cause", !cover_opening(1, -1));
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;
 }

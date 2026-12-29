@@ -1,0 +1,104 @@
+--- a/epdbridge.c	2026-12-28 21:23:35
++++ b/epdbridge.c	2026-12-28 21:23:35
+@@ -871,4 +871,21 @@
+     char w[64]; int n = snprintf(w, sizeof w, "epdbridge_cover %d000000", ms); if (write(fd, w, (size_t)n) < 0) {} close(fd);
+ }
++/* The chip kept from suspending while it is asleep and an opening may wake it (2026-12-28). Unplugged, the first suspend
++   after a close was followed 0.6 s later by a far with the cover shut (a false opening), and the real opening was not seen
++   after it; a USB cable keeps the chip from suspending, so none of this showed on one. Why the sensor does it is not known.
++   Little is lost: its readings already woke the chip about 80 times a minute, suspended for 11% of such a sleep.
++   A lease of 30 s, renewed every 10: a daemon that dies or hangs lets the chip sleep by itself. 0: it cannot be had (three
++   tries, a second apart), and the caller must then not count on the sensor. */
++static int cover_watch(double t, int on) {
++    static int held = -1, bad = 0; static double next = 0;
++    if (on ? t < next : held == 0) return 1;
++    const char *w = on ? "epdbridge_watch 30000000000" : "epdbridge_watch"; ssize_t n = -1;
++    int fd = open(on ? "/sys/power/wake_lock" : "/sys/power/wake_unlock", O_WRONLY | O_CLOEXEC); if (fd >= 0) { n = write(fd, w, strlen(w)); close(fd); }
++    if (!on) { if (held == 1) fprintf(stderr, "epdbridge: light cover: free to suspend\n"); held = 0; bad = 0; next = 0; return 1; }   /* refused: the lease runs out by itself */
++    if (n == (ssize_t)strlen(w)) { if (held != 1) fprintf(stderr, "epdbridge: light cover: kept from suspending while an opening may wake it\n"); held = 1; bad = 0; next = t + 10.0; return 1; }
++    fprintf(stderr, "epdbridge: light cover: the hold was refused (%s)\n", strerror(errno)); next = t + 1.0;
++    return ++bad < 3;
++}
++static double lc_watch_at = 0;   /* since when this sleep has been watched, on the boot clock (0: not); an unplug starts it again */
+ static void cover_word(const char *word) {
+     char cmd[256]; snprintf(cmd, sizeof cmd, "/system/bin/am broadcast -n com.bookedos.epdsettings/.CmdReceiver -a com.bookedos.epdsettings.CMD --es cmd cover_sleep --es pkg %s >/dev/null 2>&1 &", word);
+@@ -4175,8 +4192,11 @@
+ /* HOSTTEST BEGIN cover_pure */
+ /* An opening after a sleep the cover did not cause: the cover must have been near for a second, so a hand passing over the
+-   sensor of a Palma asleep on a table wakes nothing. near_s < 0: since when is not known (it was near before the sleep). */
+-static int cover_opening(int any, double near_s) { return !any || near_s < 0 || near_s >= 1.0; }
++   sensor of a Palma asleep on a table wakes nothing. Counted from the display off at the earliest: a hand that was there as
++   the power button was pressed, and then leaves, is no cover. near_s < 0: since when is not known: no opening. */
++static int cover_opening(int any, double near_s) { return !any || near_s >= 1.0; }
+ /* HOSTTEST END cover_pure */
+ static int lc_any = 0;   /* armed by cover_open_any, not by a close */
++static double lc_near_at = 0, lc_off_at = 0;   /* since when it has been near (lc_since is the close's own count, and a key ends that); when the any-sleep setting armed it */
++static int cfg_cover_watch_s = 1800;   /* cover_watch_s=N (tests): the longest an opening is watched for, off the charger, deep sleep on or not */
+ static const char *wake_app_pending = NULL;               /* app to open once the wake completes */
+ static int cover_reopen_pending = 0;                      /* cover opened mid sleep sequence: wake right after it */
+@@ -4825,4 +4845,5 @@
+             scroll_finish_ms = end != v && (*end == 0 || (*end == '\r' && end[1] == 0)) && ms >= 40 && ms <= 1000 ? (int)ms : 0;
+         }
++        else if (!strcmp(k, "cover_watch_s")) { cfg_cover_watch_s = atoi(v); if (cfg_cover_watch_s < 10 || cfg_cover_watch_s > 1800) cfg_cover_watch_s = 1800; }
+         else if (!strcmp(k, "deep_sleep_min")) { cfg_deep_sleep_min = atoi(v); sleep_keys_seen |= 1; }
+         else if (!strcmp(k, "sleep_fast")) cfg_sleep_fast = atoi(v) != 0;
+@@ -5230,5 +5251,5 @@
+     sleep_keys_seen = 0;   /* the sleep timers' keys and wake_clean go back to their defaults too, but after the files are read (below) */
+     cfg_charger_path[0] = 0;   /* the test hook too: its line removed, the power_supply nodes again (2026-10-07) */
+-    cfg_cover_close = 1; cfg_cover_open = 1; cfg_cover_delay_ms = 0; cfg_cover_skip_lock = 0; cfg_cover_home = 0; cfg_cover_open_any = IS_PALMA; cfg_skip_swipe = 1; cfg_cover_app[0] = 0; cfg_power_app[0] = 0;
++    cfg_cover_close = 1; cfg_cover_open = 1; cfg_cover_delay_ms = 0; cfg_cover_skip_lock = 0; cfg_cover_home = 0; cfg_cover_open_any = IS_PALMA; cfg_cover_watch_s = 1800; cfg_skip_swipe = 1; cfg_cover_app[0] = 0; cfg_power_app[0] = 0;
+     snprintf(cfg_java_renderers, sizeof cfg_java_renderers, "auto");
+     n_enh_rules = 0; enh_default = ENH_OFF; enh_invert_default = 0; enh_gray_pct = 12; enh_dark_default = 0;
+@@ -5499,5 +5520,5 @@
+                off. Not armed: no sensors (an opening cannot wake). No word (any other display off) keeps both.
+                cover_open_any: every such sleep is armed (an opening then wakes it, whatever caused the sleep). */
+-            if (cfg_cover_open_any && cfg_cover_open && !lc_armed) { lc_armed = 1; lc_any = 1; fprintf(stderr, "epdbridge: light cover: armed by the any-sleep setting\n"); }
++            if (cfg_cover_open_any && cfg_cover_open && !lc_armed) { lc_armed = 1; lc_any = 1; lc_off_at = now(); fprintf(stderr, "epdbridge: light cover: armed by the any-sleep setting\n"); }
+             if (!cfg_cover_open) lc_armed = 0;   /* an opening would do nothing: no sensor for it */
+             cover_word(lc_armed ? "armed" : "off"); fprintf(stderr, "epdbridge: light cover: asleep, %s\n", lc_armed ? "armed: wake-up proximity only" : "not armed: sensors off");
+@@ -5508,5 +5529,5 @@
+            unplug (E-Ink Settings, display off too) starts both waits from now; a missed word leaves the old behaviour. */
+         if (atoi(ev + 14) == 0 && screen_off && !__atomic_load_n(&deep_asleep, __ATOMIC_ACQUIRE) && !off_bounce) {
+-            double c = sleep_clock(); deep_off_at = c; off_since = c; sleep_alarm_arm();
++            double c = sleep_clock(); deep_off_at = c; off_since = c; sleep_alarm_arm(); if (lc_watch_at > 0) lc_watch_at = boot_now();
+             fprintf(stderr, "epdbridge: unplugged with the display off: extreme sleep and turn-off waits start now\n");
+         }
+@@ -5516,5 +5537,5 @@
+         if (cv != lc_covered) {
+             const char *g = strstr(ev, "age="); double age = g ? atoi(g + 4) / 1000.0 : 0; if (age < 0 || age > 3) age = 0;   /* batched: when it happened, not when it came */
+-            double near_s = lc_since > 0 ? t - age - lc_since : -1; lc_covered = cv; lc_since = t - age;
++            double near_s = lc_near_at > 0 ? t - age - (lc_near_at > lc_off_at ? lc_near_at : lc_off_at) : -1; lc_covered = cv; lc_since = t - age; lc_near_at = cv ? t - age : 0;
+             fprintf(stderr, "epdbridge: light cover: %s (%s)\n", cv ? "covered" : "uncovered", ev + 11);
+             if (!cv && lc_armed && (screen_off || sleeping || sleep_stage) && !cover_opening(lc_any, near_s)) fprintf(stderr, "epdbridge: light cover: near for %.1f s only: not an opening\n", near_s);
+@@ -5526,4 +5547,8 @@
+             else if (!cv && cover_sleep_due > 0) { snprintf(hall_burst_desc, sizeof hall_burst_desc, "light sensor"); cover_decide(t, 1); }
+         }
++    } else if (!strncmp(ev, "COVER_LOST", 10)) {
++        /* the sensor could not be started, or went silent: nothing is known of the cover, and the power button wakes */
++        lc_covered = 0; lc_since = 0; lc_near_at = 0; lc_open_due = 0;
++        fprintf(stderr, "epdbridge: light cover: the sensor is lost (%s)%s\n", ev + 10, lc_armed ? ": the power button wakes" : ""); lc_armed = 0;
+     } else if (!strncmp(ev, "SCREEN_ON", 9)) {
+         tp_wake("display on");
+@@ -5971,5 +5996,5 @@
+     if (n < 0 && errno == EPIPE) lseek(hall_kmsg_fd, 0, SEEK_END);   /* the ring overwrote our position: skip ahead */
+ }
+-static void cover_tick(double t) {
++static void cover_tick_do(double t) {
+     hall_kmsg_tick(t);
+     if (__atomic_load_n(&deep_cover_ask, __ATOMIC_ACQUIRE) && lc_open_due <= 0) {
+@@ -5992,4 +6017,15 @@
+     if (hall_burst_n > 0 && t - hall_burst_last > 0.12) { int opened = hall_burst_has_wakeup; hall_burst_n = 0; if (t - hall_kmsg_last_decide > 1.0) cover_decide(t, opened); }
+     if (cover_sleep_due > 0 && t >= cover_sleep_due) { cover_sleep_due = 0; fprintf(stderr, "epdbridge: cover still closed -> sleep\n"); begin_sleep(t); }
++}
++/* The watch over the cover asleep: held while an opening may wake, for at most cover_watch_s (30 min, whatever deep sleep is
++   set to). On a charger it starts over, as deep sleep's own wait does. */
++static void cover_give_up(const char *why) { lc_armed = 0; lc_open_due = 0; cover_word("off"); fprintf(stderr, "epdbridge: light cover: %s: sensors off, the power button wakes\n", why); }
++static void cover_tick(double t) {
++    cover_tick_do(t); if (!IS_PALMA) return;
++    int want = lc_armed && (screen_off || sleeping || sleep_stage);
++    if (!want) lc_watch_at = 0;
++    else if (lc_watch_at <= 0) lc_watch_at = boot_now();
++    else if (lc_open_due <= 0 && boot_now() - lc_watch_at >= cfg_cover_watch_s) { if (on_charger()) lc_watch_at = boot_now(); else { cover_give_up("watched long enough"); want = 0; lc_watch_at = 0; } }
++    if (!cover_watch(t, want)) { cover_give_up("it cannot be kept from suspending"); cover_watch(t, 0); }
+ }
+ static void begin_sleep_for(double t, int purpose) {

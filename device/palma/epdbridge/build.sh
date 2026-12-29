@@ -12,6 +12,8 @@
 #   06 the Quick Panel's first picture at once; the robot's still picture painted after its turn
 #   07 home painted once in greys, the contrast switched with the app, nothing of the Quick Panel's left to the app after it
 #   08 Dark theme: the clean is one GC16 full, and a new app's first big paint is that clean (no dark-mode table here)
+#   09 an opening wakes after any sleep (on by default), not a hand passing over the sensor
+#   10 no suspend while an opening may wake it: a suspend starts the sensor anew, and under a closed cover it then reads open
 #   test/run.sh checks the plain rules of the source this leaves in downloads/epdbridge-palma
 #   device/palma/epdbridge/build.sh            -> downloads/epdbridge-palma/epdbridge.<sha12>
 set -euo pipefail

@@ -1,0 +1,52 @@
+--- a/epdbridge.c	2026-12-28 19:53:42
++++ b/epdbridge.c	2026-12-28 19:53:43
+@@ -4145,4 +4145,6 @@
+    (sensors off after a button sleep halves the standby drain, measured 2026-11-28). */
+ static int cfg_cover_open_any = 0;
++/* On by default on the Palma since 2026-12-28: the screen's own timeout is one minute, so most sleeps came before the
++   cover was closed, and opening it then did nothing. Deep sleep still switches the sensor off. */
+ static const char WAKE_HOME[] = "home";   /* wake_app_pending's value for cover_home (compared by address) */
+ /* skip_swipe=1 (2026-11-23, on by default: "if they don't have a pin or password they don't need to swipe up on the lock
+@@ -4171,4 +4173,10 @@
+    only a sleep the cover caused arms the opening: uncovered then wakes. Any other wake or sleep disarms it. */
+ static int lc_covered = 0, lc_armed = 0, lc_fast = 0; static double lc_since = 0, lc_open_due = 0;   /* lc_fast: light confirmed the close: hold 2 s, else 4 s (dark rooms) */   /* lc_open_due: the opening must hold 0.3 s (plan P6) */
++/* HOSTTEST BEGIN cover_pure */
++/* An opening after a sleep the cover did not cause: the cover must have been near for a second, so a hand passing over the
++   sensor of a Palma asleep on a table wakes nothing. near_s < 0: since when is not known (it was near before the sleep). */
++static int cover_opening(int any, double near_s) { return !any || near_s < 0 || near_s >= 1.0; }
++/* HOSTTEST END cover_pure */
++static int lc_any = 0;   /* armed by cover_open_any, not by a close */
+ static const char *wake_app_pending = NULL;               /* app to open once the wake completes */
+ static int cover_reopen_pending = 0;                      /* cover opened mid sleep sequence: wake right after it */
+@@ -5222,5 +5230,5 @@
+     sleep_keys_seen = 0;   /* the sleep timers' keys and wake_clean go back to their defaults too, but after the files are read (below) */
+     cfg_charger_path[0] = 0;   /* the test hook too: its line removed, the power_supply nodes again (2026-10-07) */
+-    cfg_cover_close = 1; cfg_cover_open = 1; cfg_cover_delay_ms = 0; cfg_cover_skip_lock = 0; cfg_cover_home = 0; cfg_cover_open_any = 0; cfg_skip_swipe = 1; cfg_cover_app[0] = 0; cfg_power_app[0] = 0;
++    cfg_cover_close = 1; cfg_cover_open = 1; cfg_cover_delay_ms = 0; cfg_cover_skip_lock = 0; cfg_cover_home = 0; cfg_cover_open_any = IS_PALMA; cfg_skip_swipe = 1; cfg_cover_app[0] = 0; cfg_power_app[0] = 0;
+     snprintf(cfg_java_renderers, sizeof cfg_java_renderers, "auto");
+     n_enh_rules = 0; enh_default = ENH_OFF; enh_invert_default = 0; enh_gray_pct = 12; enh_dark_default = 0;
+@@ -5491,5 +5499,5 @@
+                off. Not armed: no sensors (an opening cannot wake). No word (any other display off) keeps both.
+                cover_open_any: every such sleep is armed (an opening then wakes it, whatever caused the sleep). */
+-            if (cfg_cover_open_any && cfg_cover_open && !lc_armed) { lc_armed = 1; fprintf(stderr, "epdbridge: light cover: armed by the any-sleep setting\n"); }
++            if (cfg_cover_open_any && cfg_cover_open && !lc_armed) { lc_armed = 1; lc_any = 1; fprintf(stderr, "epdbridge: light cover: armed by the any-sleep setting\n"); }
+             if (!cfg_cover_open) lc_armed = 0;   /* an opening would do nothing: no sensor for it */
+             cover_word(lc_armed ? "armed" : "off"); fprintf(stderr, "epdbridge: light cover: asleep, %s\n", lc_armed ? "armed: wake-up proximity only" : "not armed: sensors off");
+@@ -5508,7 +5516,8 @@
+         if (cv != lc_covered) {
+             const char *g = strstr(ev, "age="); double age = g ? atoi(g + 4) / 1000.0 : 0; if (age < 0 || age > 3) age = 0;   /* batched: when it happened, not when it came */
+-            lc_covered = cv; lc_since = t - age;
++            double near_s = lc_since > 0 ? t - age - lc_since : -1; lc_covered = cv; lc_since = t - age;
+             fprintf(stderr, "epdbridge: light cover: %s (%s)\n", cv ? "covered" : "uncovered", ev + 11);
+-            if (!cv && lc_armed && (screen_off || sleeping || sleep_stage)) {
++            if (!cv && lc_armed && (screen_off || sleeping || sleep_stage) && !cover_opening(lc_any, near_s)) fprintf(stderr, "epdbridge: light cover: near for %.1f s only: not an opening\n", near_s);
++            else if (!cv && lc_armed && (screen_off || sleeping || sleep_stage)) {
+                 lc_open_due = t + (age < 0.3 ? 0.3 - age : 0);
+                 /* a wake-up sensor event wakes the CPU only for its own delivery: hold it 1 s so the 0.3 s can run out */
+@@ -5978,5 +5987,5 @@
+         else if (t - lc_since >= (lc_fast ? 2.0 : 4.0)) {
+             lc_since = 0;
+-            if (cfg_cover_close && !sleeping && !screen_off && sleep_stage == 0) { lc_armed = 1; snprintf(hall_burst_desc, sizeof hall_burst_desc, lc_fast ? "light sensor, covered 2 s, light confirmed" : "proximity, covered 4 s"); cover_decide(t, 0); }
++            if (cfg_cover_close && !sleeping && !screen_off && sleep_stage == 0) { lc_armed = 1; lc_any = 0; snprintf(hall_burst_desc, sizeof hall_burst_desc, lc_fast ? "light sensor, covered 2 s, light confirmed" : "proximity, covered 4 s"); cover_decide(t, 0); }
+         }
+     }

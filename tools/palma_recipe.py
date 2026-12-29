@@ -71,8 +71,8 @@ ADDITIONS = [
     #    release work) stay as they are. Drop this addition once the shared recipe pins builds that include it.
     #    Test system 33 (2026-12-02): the left button and power button slots (daemon = test system 31's plus only that change) on the Buttons page (E-Ink Settings 0.1.6).
     ('        bridge_bin, settings_apk = f"{CP4A_INPUTS}/epdbridge", f"{CP4A_INPUTS}/EpdSettings.apk"',
-     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.d140e964be55", '
-     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.75735e1bd6cd"'),
+     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.7de66c031a0c", '
+     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.77bde84ac4c7"'),
     # 8. (2026-12-26) Weather 1.1.8 and Feeds 0.1.2: the shared apps with the Palma's narrow-screen fixes (device/palma/apps)
     ('(f"{BASE}/apps/weather/dist/bookedweather-1.1.7.apk", "BookedWeather", "1c2047bd40a6")',
      f'("{ROOT}/downloads/palma-inputs/weather.apk.d4bb81161b39", "BookedWeather", "d4bb81161b39")'),
@@ -89,8 +89,8 @@ ADDITIONS = [
 # pins of the Palma inputs above (sha256, first 16): checked before the recipe runs
 PINS = {f"{ROOT}/downloads/palma-base/modules2/boox-tethering-ginkgo.capex": "d69e5c742045a4af",
         f"{ROOT}/downloads/palma-base/inputs/Jelly.apk": "9564d5b07d30",
-        f"{ROOT}/downloads/palma-inputs/epdbridge.d140e964be55": "d140e964be55",
-        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.75735e1bd6cd": "75735e1bd6cd",
+        f"{ROOT}/downloads/palma-inputs/epdbridge.7de66c031a0c": "7de66c031a0c",
+        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.77bde84ac4c7": "77bde84ac4c7",
         f"{ROOT}/downloads/palma-inputs/reader.apk.cd07f60ab23d": "cd07f60ab23d"}
 
 SF = "/system/bin/surfaceflinger"
