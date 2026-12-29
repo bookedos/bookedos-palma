@@ -9,6 +9,9 @@
 #   04 Boox 4.2's own Regal, HD and Speed with its scrolling refresh, beside our own choices; Auto and Fast paint a scroll
 #      the same way (docs/research/STOCK-REFRESH.md)
 #   05 the cover: its sensor off in deep sleep (off by default now), or when an opening may not wake; the hold counts from the event
+#   06 the Quick Panel's first picture at once; the robot's still picture painted after its turn
+#   07 home painted once in greys, the contrast switched with the app, nothing of the Quick Panel's left to the app after it
+#   08 Dark theme: the clean is one GC16 full, and a new app's first big paint is that clean (no dark-mode table here)
 #   test/run.sh checks the plain rules of the source this leaves in downloads/epdbridge-palma
 #   device/palma/epdbridge/build.sh            -> downloads/epdbridge-palma/epdbridge.<sha12>
 set -euo pipefail

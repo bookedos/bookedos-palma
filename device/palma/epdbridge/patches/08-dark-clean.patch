@@ -1,0 +1,77 @@
+diff -U2 -r a/epdbridge.c b/epdbridge.c
+--- a/epdbridge.c	2026-12-28 05:19:33
++++ b/epdbridge.c	2026-12-28 05:23:35
+@@ -1622,5 +1622,5 @@
+    every grey itself. Every drive after a clean starts from the driver's record of the panel, which the dark table's marks
+    make differ from the glass: a partial before the clean or a pass after it is what brought the ghost back. */
+-static int cfg_switch_one = 1; static long switch_holds = 0;
++static int cfg_switch_one = 1; static long switch_holds = 0; static double palma_dark_sw = 0; static int palma_dark_due(int wave);
+ /* ring_marks (2026-10-18): 0 = the dark ring paints no marks into the frame before a send (the sends, tiers and cleans
+    stay as they are). Before fb_keep the marks reached the driver one send in three (they went into one buffer, the
+@@ -8349,4 +8349,5 @@
+             if (pic_dark && dark_overlay_now(t0, "a whole-screen repaint")) return 0;
+         }
++        if (palma_dark_due(wave)) return refresh_rect(wave, 0, 0, 0, SCREEN_W, SCREEN_H);   /* Dark theme, a new app: one full pass, not strips */
+         if (IS_PALMA && (PANEL_ROT & 1)) {   /* the Palma in portrait: the user's horizontal strips run along the panel's x */
+             unsigned sw = (SCREEN_W + bands - 1) / bands;
+@@ -10602,4 +10603,25 @@
+         if (dc_x >= r || dc_y >= b) return;
+         dc_w = r - dc_x; dc_h = b - dc_y;
++        if (IS_PALMA) {
++            /* The Palma (2026-12-28: "refreshes are all strange", Dark theme): no dark-mode table in its waveform file and no
++               status node, so every dark clean fell to the three passes below, which paint the black areas grey, wait for a driver
++               they cannot see and give up after two tries: a grey screen for a second on every switch of app, the app's own picture
++               held until then (switch_one). Here the clean is what the light theme's is: one GC16 full of the box. */
++            int whole = dc_w >= (unsigned)SCREEN_W && dc_h >= (unsigned)SCREEN_H;
++            int rr = refresh_rect(WAVE_GC16, 1, dc_x, dc_y, dc_w, dc_h);
++            if (rr != 0) {   /* refused: kept, as the clean above keeps its box */
++                if (dc_retries < 3) { dc_retries++; dc_l = (int)dc_x; dc_t = (int)dc_y; dc_r = (int)r - 1; dc_b = (int)b - 1; dc_now = 1; busy_until = t + 0.15; } else dc_retries = 0;
++                return;
++            }
++            dc_retries = 0; dc_try0 = 0; dc_now = 0; dc_boxed = 0; dc_plain = 0; dc_app = 0; dc_sys = 0; dc_req = 0; dc_most_new = 0; dc_runs++;
++            busy_until = now() + wave_gate(WAVE_GC16); last_sent = t; clean_sent_at = t; vfy_sent = 0; vfy_attempt = 0; vfy_cut = 0;
++            if (whole) {
++                switch_hold_until = 0; want_clean = 0; switch_full_next = 0; light_sys_at = t; if (want_full == 1) want_full = 0;
++                if (!dirty && regions) { int fs = force_sc; force_sc = 0; (void)detect_region(); force_sc = fs; pending = 0; }   /* as dc_rebase above; a waiting frame stays owed */
++            }
++            ls_l = dc_x; ls_t = dc_y; ls_w = dc_w; ls_h = dc_h; ls_at = t;
++            fprintf(stderr, "epdbridge: dark clean %u,%u %ux%u: one GC16 full\n", dc_x, dc_y, dc_w, dc_h);
++            return;
++        }
+         dc_copy = malloc((size_t)dc_w * dc_h * 4); dc_mask = malloc((size_t)dc_w * dc_h);
+         if (!dc_copy || !dc_mask) { dc_end(); dc_aborts++; fprintf(stderr, "epdbridge: dark clean: out of memory for %ux%u\n", dc_w, dc_h); return; }
+@@ -10877,4 +10899,11 @@
+    field's edge, the battery and the sleep screen blink. The status line's ghost came largely from its 80 % alpha and double
+    shadow, both gone (tools/patch-systemui-indication.py, overlays/booxos-systemui-cp4a). */
++/* The Palma in Dark theme (2026-12-28): the first big quality paint after a switch of app is the clean, one GC16 full of the
++   screen. switch_one holds that paint for a dark-mode clean this panel does not have. */
++static int palma_dark_due(int wave) {
++    double n = now();
++    return IS_PALMA && cfg_switch_one && !clean_manual && sys_dark_on() && !in_keyguard && !own_ui && !pen_down && send_src != SRC_LIVE && send_src != SRC_SLEEP && !sleeping && !screen_off
++        && !wave_two_tone(wave) && n - light_fg_at < 2.5 && palma_dark_sw < light_fg_at;
++}
+ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigned width, unsigned height) {
+     if (cfg_kg_clean && in_keyguard && !kg_cleaning && !full && wave_two_tone(wave) && !night_theme_now() && width && height) {
+@@ -10895,5 +10924,14 @@
+        then if the screen did not move on, dropped if it did. Never the apps' own requests, the pen or our own pages. */
+     if (!full && !pen_down && !own_ui && send_src != SRC_RING && send_src != SRC_RESEND && send_src != SRC_LIVE && !live_sending_now && tap_band_hold(now(), u.left, u.top, u.width, u.height, "a partial")) return 0;
+-    if (cfg_switch_one && !clean_manual && !full && sys_dark_on() && !in_keyguard && !own_ui && !pen_down && send_src != SRC_LIVE && send_src != SRC_SLEEP && !sleeping && !screen_off && (now() - light_fg_at < 1.5 || now() < switch_hold_until)) {
++    if (!full && palma_dark_due(wave) && (long)u.width * u.height * 2 >= (long)SCREEN_W * SCREEN_H) {
++        int rs = refresh_rect(WAVE_GC16, 1, 0, 0, SCREEN_W, SCREEN_H);
++        if (rs == 0) {
++            switch_hold_until = 0; want_clean = 0; switch_full_next = 0; light_sys_at = now(); dc_l = -1; dc_now = 0; if (want_full == 1 && !wake_flash) want_full = 0;   /* nothing is left for a second flash */
++            busy_until = now() + wave_gate(WAVE_GC16);
++            fprintf(stderr, "epdbridge: dark switch: %s, its first paint is one GC16 full\n", fg_pkg);
++        }
++        return rs;
++    }
++    if (!IS_PALMA && cfg_switch_one && !clean_manual && !full && sys_dark_on() && !in_keyguard && !own_ui && !pen_down && send_src != SRC_LIVE && send_src != SRC_SLEEP && !sleeping && !screen_off && (now() - light_fg_at < 1.5 || now() < switch_hold_until)) {
+         switch_holds++; dirty = 1;   /* switch_one: the deep clean carries it */
+         if (switch_hold_until == 0) switch_hold_until = now() + 2.5;
+@@ -11188,5 +11226,5 @@
+                two-tone union owed unless it covered all of it (R11.8, R12.7) */
+             if (!stock_active() || whole_pass || covers) { a2_dirty = 0; a2_first_at = 0; }
+-            if (whole_pass) { ux0 = -1; gx0 = -1; a2_ghost = 0; }
++            if (whole_pass) { ux0 = -1; gx0 = -1; a2_ghost = 0; palma_dark_sw = now(); }
+             /* the stock union's pending repair: done if this full pass covered all of it (R10.6) */
+             if (covers || whole_pass) { ux0 = -1; stock_union_full = 0; stock_union_due = 0; stock_union_hold = 0; } }   /* the held union is done too (R19.6) */

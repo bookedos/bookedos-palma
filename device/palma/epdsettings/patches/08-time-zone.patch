@@ -1,0 +1,149 @@
+diff -ruN -U2 a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-28 12:06:49
++++ b/app/build.gradle.kts	2026-12-28 12:06:49
+@@ -18,6 +18,6 @@
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 32
+-        versionName = "0.1.29"
++        versionCode = 33
++        versionName = "0.1.30"
+     }
+ 
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-28 12:06:49
++++ b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-28 12:06:49
+@@ -59,4 +59,6 @@
+         @Volatile var tzSuggested: String? = null
+         @Volatile var tzPicked = false
++        /** The open time zone list, told when the detected zone comes in. Main thread only. */
++        var tzArrived: (() -> Unit)? = null
+         private const val SUW = "org.lineageos.setupwizard"
+         /** The Palma's vendor build.prop sets persist.sys.timezone=Asia/Shanghai: a fresh setup starts there. */
+@@ -680,40 +682,41 @@
+        language's country) and set through the daemon before the person looks; Lineage's own time zone dialog, a long
+        list opened at the current zone, is replaced by TimeZoneActivity (search, the detected zone first). */
+-    @Volatile private var tzDetecting = false; @Volatile private var tzGuessed = false
++    /* Since 2026-12-28: once Wi-Fi is on in setup, bookedos.dev/api/tz is asked every few seconds (a fresh clock is wrong) until it answers once. No guess from the language; no answer: no suggestion, and UTC for the vendor's zone. */
++    @Volatile private var tzDetecting = false; private var tzTries = 0
++    private val tzAgain = Runnable { tzDetect() }
+     private fun setupDone() = android.provider.Settings.Secure.getInt(contentResolver, "user_setup_complete", 0) == 1
+     private fun tzFromServer(): String? = try {
+-        val c = java.net.URL("https://update.bookedos.dev/tz").openConnection() as java.net.HttpURLConnection
+-        c.connectTimeout = 4000; c.readTimeout = 4000; c.useCaches = false
+-        val body = try { if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText().take(4096) } else "" } finally { c.disconnect() }
++        val c = java.net.URL("https://bookedos.dev/api/tz").openConnection() as java.net.HttpURLConnection
++        c.connectTimeout = 4000; c.readTimeout = 4000; c.useCaches = false; c.instanceFollowRedirects = false
++        c.setRequestProperty("User-Agent", "BookedOS")   /* the default one names the model and the build */
++        val body = try { if (c.responseCode == 200) c.inputStream.bufferedReader().use { r -> val b = CharArray(256); val n = r.read(b); if (n > 0) String(b, 0, n) else "" } else "" } finally { c.disconnect() }
++        /* the list holds Android's canonical names (Asia/Calcutta for Asia/Kolkata) */
+         org.json.JSONObject(body).optString("timezone").takeIf { it.isNotEmpty() && java.util.TimeZone.getAvailableIDs().contains(it) }
+-    } catch (e: Exception) { Log.i("EinkEvents", "time zone: server lookup failed: ${e.javaClass.simpleName}"); null }
+-    private fun tzGuess(): String? {
+-        val cc = resources.configuration.locales[0].country.uppercase(java.util.Locale.ROOT)
+-        if (cc.isEmpty()) return null
+-        val main = mapOf("US" to "America/New_York", "CA" to "America/Toronto", "AU" to "Australia/Sydney", "BR" to "America/Sao_Paulo",
+-            "RU" to "Europe/Moscow", "MX" to "America/Mexico_City", "CN" to "Asia/Shanghai", "ID" to "Asia/Jakarta", "KZ" to "Asia/Almaty",
+-            "AR" to "America/Argentina/Buenos_Aires", "ES" to "Europe/Madrid", "PT" to "Europe/Lisbon", "NZ" to "Pacific/Auckland",
+-            "CL" to "America/Santiago", "DE" to "Europe/Berlin", "GB" to "Europe/London")
+-        return main[cc] ?: android.icu.util.TimeZone.getAvailableIDs(android.icu.util.TimeZone.SystemTimeZoneType.CANONICAL_LOCATION, cc, null).firstOrNull()
++            ?.let { android.icu.util.TimeZone.getCanonicalID(it) ?: it }
++    } catch (e: Exception) { Log.i("EinkEvents", "time zone: lookup failed: ${e.javaClass.simpleName}"); null }
++    /** Setup shows a window: look the zone up (again), for up to two minutes from here. */
++    private fun tzStart(onZonePage: Boolean) {
++        if (tzPicked || tzSuggested != null) return
++        if (onZonePage && java.util.TimeZone.getDefault().id == VENDOR_TZ) emit(this, "TZ_SET Etc/UTC")
++        tzTries = 40; tzDetect()
+     }
+     private fun tzDetect() {
+-        if (tzDetecting || tzPicked || setupDone()) return
++        main.removeCallbacks(tzAgain)
++        if (tzDetecting || tzPicked || tzSuggested != null || tzTries <= 0 || setupDone()) return
++        tzTries--
++        if (getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null) { main.postDelayed(tzAgain, 3000); return }
+         tzDetecting = true
+         Thread {
+-            val net = tzFromServer()
+-            val zone = net ?: if (!tzGuessed) tzGuess() else null
+-            if (net == null) tzGuessed = true
+-            val cur = java.util.TimeZone.getDefault().id
+-            if (zone != null) {
+-                if (net != null || tzSuggested == null) tzSuggested = zone
+-                /* the network's answer replaces anything the person did not choose; a guess only replaces the vendor's China default */
+-                if (!tzPicked && zone != cur && (net != null || cur == VENDOR_TZ)) emit(this, "TZ_SET $zone")
++            val zone = tzFromServer()
++            main.post {
++                tzDetecting = false
++                if (zone == null) { main.postDelayed(tzAgain, 3000); return@post }
++                Log.i("EinkEvents", "time zone: the network's is $zone, was ${java.util.TimeZone.getDefault().id}")
++                tzSuggested = zone
++                if (!tzPicked && !setupDone() && zone != java.util.TimeZone.getDefault().id) emit(this, "TZ_SET $zone")
++                tzArrived?.invoke()
+             }
+-            Log.i("EinkEvents", "time zone: ${if (net != null) "network says $net" else "guess ${zone ?: "none"}"}, was $cur")
+-            if (net != null) tzDone = true   /* one network answer is enough; without one, the next visit to the page asks again */
+-            tzDetecting = false
+         }.start()
+     }
+-    @Volatile private var tzDone = false
+     /* Setup's welcome page roll (2026-11-21, the Palma's device/palma/welcome): while the page is up (its accessibility
+        button is on screen) the daemon is told the animation's box, setup's content area in screen pixels, so it drives that
+@@ -837,5 +840,6 @@
+         }
+         if (pkg == SUW && !setupDone()) {
+-            when (suwTimeZoneState()) {
++            val zonePage = suwTimeZoneState()
++            when (zonePage) {
+                 2 -> {
+                     performGlobalAction(GLOBAL_ACTION_BACK)
+@@ -843,5 +847,5 @@
+                     return
+                 }
+-                1 -> if (!tzDone) tzDetect()
++                else -> tzStart(zonePage == 1)
+             }
+         }
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/TimeZoneActivity.kt b/app/src/main/java/com/bookedos/epdsettings/TimeZoneActivity.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/TimeZoneActivity.kt	2026-12-28 12:06:49
++++ b/app/src/main/java/com/bookedos/epdsettings/TimeZoneActivity.kt	2026-12-28 12:06:49
+@@ -27,5 +27,5 @@
+  * reason it shows halfway down the list by default too"). LineageOS's setup app cannot take a page from another app, so
+  * EinkEventService opens this list in place of its own time zone dialog; the choice goes to the daemon (TZ_SET), which
+- * sets it, and Lineage's page shows it on TIMEZONE_CHANGED. The detected or current zone sits first, under the search.
++ * sets it, and Lineage's page shows it on TIMEZONE_CHANGED. The detected zone sits first, under the search.
+  */
+ class TimeZoneActivity : Activity() {
+@@ -77,5 +77,6 @@
+         super.onCreate(savedInstanceState)
+         all = zones()
+-        val first = EinkEventService.tzSuggested ?: java.util.TimeZone.getDefault().id
++        /* the detected zone, or the one already chosen here; neither: no row goes first (2026-12-28) */
++        fun first(): String? = EinkEventService.tzSuggested ?: if (EinkEventService.tzPicked) java.util.TimeZone.getDefault().id else null
+         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(paper) }
+         root.addView(TextView(this).apply {
+@@ -110,5 +111,5 @@
+                 val z = shown[p]
+                 (row.getChildAt(0) as TextView).apply {
+-                    text = if (p == 0 && z.id == first && search.text.isEmpty()) "${z.city} (suggested)" else z.city
++                    text = if (p == 0 && z.id == EinkEventService.tzSuggested && search.text.isEmpty()) "${z.city} (suggested)" else z.city
+                     setTextColor(ink)
+                 }
+@@ -123,5 +124,6 @@
+             val q = search.text.toString()
+             val w = words(q)
+-            shown = if (w.isEmpty()) all.filter { it.id == first } + all.filter { it.id != first } else all.filter { matches(it, w) }
++            val f = first()
++            shown = if (w.isEmpty()) all.filter { it.id == f } + all.filter { it.id != f } else all.filter { matches(it, w) }
+             adapter.notifyDataSetChanged(); list.setSelection(0)
+         }
+@@ -144,6 +146,10 @@
+         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+         refresh()
++        /* the zone came in with the list open: put it first, unless the person is already searching or scrolling */
++        EinkEventService.tzArrived = { if (search.text.isEmpty() && list.firstVisiblePosition == 0) refresh() }
+         setContentView(root)
+         Ink.bars(window, this)   /* after the content: the bars need the decor view */
+     }
++
++    override fun onDestroy() { EinkEventService.tzArrived = null; super.onDestroy() }
+ }

@@ -1,0 +1,69 @@
+diff -ruN -U2 a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-27 23:06:12
++++ b/app/build.gradle.kts	2026-12-27 23:06:12
+@@ -18,6 +18,6 @@
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 31
+-        versionName = "0.1.28"
++        versionCode = 32
++        versionName = "0.1.29"
+     }
+ 
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-27 23:06:12
++++ b/app/src/main/java/com/bookedos/epdsettings/EinkEventService.kt	2026-12-27 23:07:55
+@@ -73,8 +73,22 @@
+     private fun panelDrawn(cls: String) {
+         val key = "$packageName/$cls"
++        if (key != lastWindow) underPanel = lastApp
++        main.removeCallbacks(panelCheck); main.postDelayed(panelCheck, 500); main.postDelayed(panelCheck, 1500)
+         appWindow = packageName to cls
+         if (key == lastWindow) return
+         lastWindow = key; emit(this, "WINDOW $packageName $cls keyguard=${keyguardUp()}")
+     }
++    /** Said before Android gave the panel the focus: a panel closed at once, or covered by an app that was still starting, may
++     *  be followed by no window event, and the display service would treat that app as one of our pages (no paint while it
++     *  scrolls, the contrast stuck) until the next switch. Looked at again: what is really on top? */
++    private var underPanel: Pair<String, String>? = null
++    private var lastApp: Pair<String, String>? = null   /* as appWindow, but never a keyboard's window (the display service's own rule) */
++    private val panelCheck = Runnable {
++        val u = underPanel
++        if (u != null && lastWindow.endsWith(".QuickPanelActivity") && topAppPkg().let { it != null && it != packageName && it == u.first }) {
++            lastWindow = "${u.first}/${u.second}"; appWindow = u
++            emit(this, "WINDOW ${u.first} ${u.second} keyguard=${keyguardUp()}"); Log.i("EinkEvents", "quick panel: gone without a word, ${u.first} is in front")
++        }
++    }
+     /* The config is re-read on every scroll gesture and every overlay refresh; parsing it each time
+        is wasted work when the file has not changed, so it is cached on the file's stamp and size. */
+@@ -849,4 +863,5 @@
+         val key = "$pkg/$cls"
+         if (pkg != "com.android.systemui" && !(pkg == packageName && !cls.startsWith(packageName))) appWindow = pkg to cls   /* the app the shade covers */
++        if (pkg != "com.android.systemui" && pkg != packageName && (cls.contains("Activity") || !(pkg.contains("inputmethod") || pkg.contains(".ime") || pkg.contains("keyboard")))) lastApp = pkg to cls
+         if (key == lastWindow) return
+         lastWindow = key
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-27 23:06:12
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-27 23:06:12
+@@ -583,5 +583,5 @@
+         paintStatus()
+         setContentView(frame)
+-        if (Device.palma) frame.viewTreeObserver.registerFrameCommitCallback { later.post { if (!isFinishing) EinkEventService.panelDrawn(QuickPanelActivity::class.java.name) } }
++        if (Device.palma) frame.viewTreeObserver.registerFrameCommitCallback { later.post { if (!isFinishing && shown) EinkEventService.panelDrawn(QuickPanelActivity::class.java.name) } }
+     }
+ 
+@@ -592,5 +592,5 @@
+     }
+     override fun onResume() {
+-        super.onResume(); config = ConfigStore.load(this); repaintAll(); paintDeepNote()
++        super.onResume(); shown = true; config = ConfigStore.load(this); repaintAll(); paintDeepNote()
+         if (builtFor != null) { if (ConfigStore.inForce(this) != builtFor) { recreate(); return }; later.postDelayed(profileWatch, 2000) }
+         // the updater is another process: asked off the main thread, the row painted again only if its line changed
+@@ -607,5 +607,6 @@
+         }
+     }
+-    override fun onPause() { super.onPause(); sbWatch?.stopWatching(); sbWatch = null; later.removeCallbacks(profileWatch) }
++    private var shown = false   /* in front, by its own account */
++    override fun onPause() { super.onPause(); shown = false; sbWatch?.stopWatching(); sbWatch = null; later.removeCallbacks(profileWatch) }
+     override fun onDestroy() { later.removeCallbacksAndMessages(null); super.onDestroy() }
+     override fun onStop() { super.onStop(); if (System.currentTimeMillis() - tileClickAt < 12_000) finish() }

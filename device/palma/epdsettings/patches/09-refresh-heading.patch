@@ -1,0 +1,42 @@
+diff -ruN -U2 a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-28 13:02:56
++++ b/app/build.gradle.kts	2026-12-28 13:02:56
+@@ -18,6 +18,6 @@
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 33
+-        versionName = "0.1.30"
++        versionCode = 34
++        versionName = "0.1.31"
+     }
+ 
+diff -ruN -U2 a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-28 13:02:56
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-28 13:02:56
+@@ -242,7 +242,9 @@
+      *  hold saves it as the app's default, which the heading names. With no app known the row is the device's "Other apps". */
+     private fun stockRefreshRow(parent: LinearLayout) {
+-        val app = overApp
++        /* over the home screen the Palma's row is every app's (2026-12-28): it named the home app by its internal name
++           before, and set that app alone */
++        val app = if (Device.palma) openedOver else overApp
+         // over an app that schedules its own refresh no stock mode applies: the row says so and changes nothing
+-        if (app != null && app in STOCK_MANAGED) { parent.addView(heading("Refresh · ${label(app)}: managed by the app")); return }
++        if (app != null && app in STOCK_MANAGED) { parent.addView(heading(if (Device.palma) "Refresh: ${label(app)}, managed by the app" else "Refresh · ${label(app)}: managed by the app")); return }
+         stockNow = app?.let { StockMode.temporary(bridgeState(this)["stock_temp"], it) }
+         val saved = { if (app == null) config.stockOther else stockModeOf(this, config, app) }
+@@ -273,5 +275,5 @@
+                         // the saved mode is the one in force too: the bridge drops any other picked for now
+                         if (app != null) { EinkEventService.emit(this@QuickPanelActivity, "STOCK_TEMP $app ${m.key}"); stockNow = null }
+-                        android.widget.Toast.makeText(applicationContext, "${m.title} saved for ${if (app == null) (if (Device.palma) "the device" else "other apps") else label(app)}", android.widget.Toast.LENGTH_SHORT).show()
++                        android.widget.Toast.makeText(applicationContext, "${m.title} saved for ${if (app == null) (if (Device.palma) "all apps" else "other apps") else label(app)}", android.widget.Toast.LENGTH_SHORT).show()
+                     } else android.widget.Toast.makeText(applicationContext, "Not saved, try again", android.widget.Toast.LENGTH_SHORT).show()
+                     repaintAll(); true
+@@ -279,6 +281,5 @@
+             })
+         } }
+-        val everything = if (Device.palma) "Device" else "Other apps"
+-        val paint = { title.text = "Refresh · ${if (app == null) everything else label(app)} · Default: ${saved().title}"
++        val paint = { title.text = if (Device.palma) "Refresh: ${app?.let { label(it) } ?: "all apps"}" else "Refresh · ${if (app == null) "Other apps" else label(app)} · Default: ${saved().title}"
+             val cur = (stockNow ?: saved()).key; for (row in rows) for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
+         paint(); repaints += paint

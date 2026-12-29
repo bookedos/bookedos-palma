@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # A shared app built for the Palma: the frozen shared source plus device/palma/apps/APP/*.patch, in name order.
-#   device/palma/apps/build.sh weather|feeds   -> downloads/palma-inputs/APP.apk.<sha12>
+#   device/palma/apps/build.sh weather|feeds|reader   -> downloads/palma-inputs/APP.apk.<sha12>
 set -euo pipefail
 A=$1; HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
 SHARED="${BOOKEDOS_SHARED:-$ROOT/downloads/shared}"; BASE_COMMIT="${BOOKEDOS_BASE:-5e4e01d}"   # docs/BUILD.md

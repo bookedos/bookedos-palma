@@ -71,13 +71,17 @@ ADDITIONS = [
     #    release work) stay as they are. Drop this addition once the shared recipe pins builds that include it.
     #    Test system 33 (2026-12-02): the left button and power button slots (daemon = test system 31's plus only that change) on the Buttons page (E-Ink Settings 0.1.6).
     ('        bridge_bin, settings_apk = f"{CP4A_INPUTS}/epdbridge", f"{CP4A_INPUTS}/EpdSettings.apk"',
-     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.df0c008a1c9d", '
-     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.086cf01a7d41"'),
+     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.d140e964be55", '
+     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.75735e1bd6cd"'),
     # 8. (2026-12-26) Weather 1.1.8 and Feeds 0.1.2: the shared apps with the Palma's narrow-screen fixes (device/palma/apps)
     ('(f"{BASE}/apps/weather/dist/bookedweather-1.1.7.apk", "BookedWeather", "1c2047bd40a6")',
      f'("{ROOT}/downloads/palma-inputs/weather.apk.d4bb81161b39", "BookedWeather", "d4bb81161b39")'),
     ('(f"{BASE}/apps/feeds/dist/bookedfeeds-0.1.1.apk", "BookedFeeds", "5d9621499c81")',
      f'("{ROOT}/downloads/palma-inputs/feeds.apk.f13899bdcbb1", "BookedFeeds", "f13899bdcbb1")'),
+    # 10. (2026-12-28) Reader 0.1.4: its Theme starts at System default (was Light); device/palma/apps/reader
+    ('            apk = f"{CP4A_INPUTS}/{name}.apk"   # pinned in CP4A_INPUT_PINS\n',
+     '            apk = f"{CP4A_INPUTS}/{name}.apk"   # pinned in CP4A_INPUT_PINS\n'
+     f'        if lineage and name == "BookedReader": apk = "{ROOT}/downloads/palma-inputs/reader.apk.cd07f60ab23d"\n'),
     # 9. (2026-12-27) the contrast of the stock refresh modes: see palma_colour_matrix
     ('    patch_cgroup2_mount(img, cmds, work)\n',
      '    patch_cgroup2_mount(img, cmds, work)\n    palma_colour_matrix(img, cmds, work, debugfs, put)\n'),
@@ -85,8 +89,9 @@ ADDITIONS = [
 # pins of the Palma inputs above (sha256, first 16): checked before the recipe runs
 PINS = {f"{ROOT}/downloads/palma-base/modules2/boox-tethering-ginkgo.capex": "d69e5c742045a4af",
         f"{ROOT}/downloads/palma-base/inputs/Jelly.apk": "9564d5b07d30",
-        f"{ROOT}/downloads/palma-inputs/epdbridge.df0c008a1c9d": "df0c008a1c9d",
-        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.086cf01a7d41": "086cf01a7d41"}
+        f"{ROOT}/downloads/palma-inputs/epdbridge.d140e964be55": "d140e964be55",
+        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.75735e1bd6cd": "75735e1bd6cd",
+        f"{ROOT}/downloads/palma-inputs/reader.apk.cd07f60ab23d": "cd07f60ab23d"}
 
 SF = "/system/bin/surfaceflinger"
 SF_ORIG = "f968ef531a918741428b4b89f06df064d6dbdacd2018b4163ba1ed062834cbe2"

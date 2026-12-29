@@ -20,7 +20,7 @@ The display engine, the other apps and the base recipe come from
 
 ```sh
 git clone https://github.com/bookedos/bookedos-go7 downloads/shared
-export BOOKEDOS_BASE=76c4ffd76faf1625a2a29cfccd698a8258e21841
+export BOOKEDOS_BASE=4fce6e94a18436ec4158ef030d29de2ac75c3d23
 ```
 
 `BOOKEDOS_BASE` is the exact version the Palma's patches are made for. A different one may not take them.
@@ -38,7 +38,7 @@ Then:
 ```sh
 device/palma/epdbridge/build.sh          # the display engine, from the shared source plus the Palma's patches
 device/palma/epdsettings/build.sh        # E-Ink Settings
-device/palma/apps/build.sh weather       # and feeds
+device/palma/apps/build.sh weather       # and feeds, reader
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk"
 (cd apps/camera && ./gradlew assembleRelease test)
 ```

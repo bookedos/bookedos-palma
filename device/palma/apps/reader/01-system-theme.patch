@@ -1,0 +1,77 @@
+diff -ru a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -14,8 +14,8 @@
+         applicationId = "com.bookedos.reader"
+         minSdk = 30
+         targetSdk = 36
+-        versionCode = 4
+-        versionName = "0.1.3"
++        versionCode = 5
++        versionName = "0.1.4"
+         // one device, one ABI: nothing native ships today, and a library that brings native code will not add the other three
+         ndk { abiFilters += "arm64-v8a" }
+     }
+diff -ru a/app/src/main/java/com/bookedos/reader/data/Prefs.kt b/app/src/main/java/com/bookedos/reader/data/Prefs.kt
+--- a/app/src/main/java/com/bookedos/reader/data/Prefs.kt
++++ b/app/src/main/java/com/bookedos/reader/data/Prefs.kt
+@@ -203,10 +203,10 @@
+      * Theme (Settings, 2026-10-20: "Light, Dark, and System Default"): [THEME_LIGHT], [THEME_DARK], or
+      * [THEME_SYSTEM], the system's own Dark theme as it stands (Battery Saver's included), followed as it changes. Choosing
+      * Light or Dark on the Text sheet ([darkMode]) names a palette and leaves System default. Before this setting the
+-     * app had Dark App on or off: that value is the theme when none is saved.
++     * app had Dark App on or off: that value is the theme when none is saved. With neither saved, System default.
+      */
+     var theme: String
+-        get() = p.getString("theme", null) ?: if (p.getBoolean("darkMode", false)) THEME_DARK else THEME_LIGHT
++        get() = p.getString("theme", null) ?: when { !p.contains("darkMode") -> THEME_SYSTEM; p.getBoolean("darkMode", false) -> THEME_DARK; else -> THEME_LIGHT }
+         set(v) = p.edit().putString("theme", v).putBoolean("darkMode", v == THEME_DARK).apply()
+     private fun systemNight(): Boolean =
+         (app.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+diff -ru a/app/src/test/java/com/bookedos/reader/ReadingOptInsTest.kt b/app/src/test/java/com/bookedos/reader/ReadingOptInsTest.kt
+--- a/app/src/test/java/com/bookedos/reader/ReadingOptInsTest.kt
++++ b/app/src/test/java/com/bookedos/reader/ReadingOptInsTest.kt
+@@ -472,8 +472,9 @@
+ 
+     private fun night(c: Configuration) = Configuration(c).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
+ 
+-    /** Battery Saver's dark theme, or the system's Dark theme: the book stays open where it is, not opened again. */
++    /** Battery Saver's dark theme, or the system's Dark theme, with Light chosen: the book stays open where it is, not opened again. */
+     @Test fun aSystemNightModeSwitchKeepsTheBookOpen() {
++        Prefs(ctx).theme = Prefs.THEME_LIGHT
+         val id = Reading.addBook(ctx, page = 20, pages = 28, anchor = FakeBook.run(2180, 2187))
+         var opens = 0
+         val fake = FakeBook()
+@@ -492,6 +493,7 @@
+ 
+     @Config(sdk = [35], shadows = [FakeLibbyWebView::class])
+     @Test fun aSystemNightModeSwitchLeavesTheLibbyWindowAlone() {
++        Prefs(ctx).theme = Prefs.THEME_LIGHT
+         val ctl = FakeLibby.open(ctx)
+         val a = ctl.get()
+         ctl.configurationChange(night(a.resources.configuration)); idle(LibbyReadActivity.REFLOW_MS + 500)
+diff -ru a/app/src/test/java/com/bookedos/reader/ThemeTest.kt b/app/src/test/java/com/bookedos/reader/ThemeTest.kt
+--- a/app/src/test/java/com/bookedos/reader/ThemeTest.kt
++++ b/app/src/test/java/com/bookedos/reader/ThemeTest.kt
+@@ -20,11 +20,18 @@
+     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
+ 
+     @Test fun theOldDarkAppValueIsTheThemeUntilOneIsSaved() {
+-        val p = Prefs(ctx)
+-        assertEquals(Prefs.THEME_LIGHT, p.theme)
+-        ctx.getSharedPreferences("reader", Context.MODE_PRIVATE).edit().putBoolean("darkMode", true).commit()
++        val saved = ctx.getSharedPreferences("reader", Context.MODE_PRIVATE)
++        saved.edit().putBoolean("darkMode", false).commit()
++        assertEquals(Prefs.THEME_LIGHT, Prefs(ctx).theme)
++        saved.edit().putBoolean("darkMode", true).commit()
+         assertEquals(Prefs.THEME_DARK, Prefs(ctx).theme)
+         assertTrue(Prefs(ctx).darkMode)
++    }
++
++    @Test fun aFreshInstallFollowsTheSystem() {
++        assertEquals(Prefs.THEME_SYSTEM, Prefs(ctx).theme)
++        RuntimeEnvironment.setQualifiers("+night"); assertTrue(Prefs(ctx).darkMode)
++        RuntimeEnvironment.setQualifiers("+notnight"); assertFalse(Prefs(ctx).darkMode)
+     }
+ 
+     @Test fun lightAndDarkAreWhatTheySay() {

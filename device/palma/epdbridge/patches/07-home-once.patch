@@ -1,0 +1,52 @@
+diff -U2 -r a/epdbridge.c b/epdbridge.c
+--- a/epdbridge.c	2026-12-27 23:06:12
++++ b/epdbridge.c	2026-12-27 23:10:51
+@@ -267,4 +267,5 @@
+     return on ? !look_near(a, b) : a[0] != b[0] || a[1] != b[1] || a[2] != b[2];
+ }
++static int panel_front(void); static void look_tick(int again);
+ static int palma_fast_now = -1; static double palma_fast_at = 0; static long palma_fast_ons = 0, palma_fast_offs = 0;
+ /* The controller drives itself in fast mode (2026-12-27): Boox 4.2 sends one setup with the first moving frame (AUTO_MODE_CTRL
+@@ -3563,5 +3564,5 @@
+     if (t_down && !t_moved && !pen_down && tap_ref_ok && tapcheck_pkg(fg_pkg)) { tapcheck_due[0] = t + 0.6; tapcheck_due[1] = t + 1.5; tapcheck_n = 2; tap_at = t; }
+     if (t_down && !t_moved) light_tap_at = t;   /* light_all */
+-    if (t_down && !t_moved && !live_mode && (dark_early_ok() || light_early_ok())) dark_early_until = t + 0.9;   /* not on the live finder: a tap there focuses, it opens no screen */   /* dark_early / light_early: the screen the tap opens */
++    if (t_down && !t_moved && !live_mode && !panel_front() && (dark_early_ok() || light_early_ok())) dark_early_until = t + 0.9;   /* not on the live finder: a tap there focuses, it opens no screen */   /* dark_early / light_early: the screen the tap opens */
+     if (cfg_home_shade_fix && t_down && t_moved && t_vert && !launcher_drag && !shade_open && !in_keyguard && !pen_down && strstr(fg_pkg, "launcher")) {
+         int r = PANEL_ROT, down = r == 0 ? t_ly - t_sy : r == 2 ? t_sy - t_ly : r == 1 ? t_sx - t_lx : t_lx - t_sx;   /* the user's downward, in panel axes */
+@@ -5832,7 +5833,9 @@
+             if (!strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg) != 0 && !(cfg_wake_clean && screen_off)) late_full_at = now() + 1.0;   /* leaving our page: the status and nav bars slide back in over ~0.65 s after the app's first paint */
+             if (strcmp(fg_pkg, "com.bookedos.epdsettings") && !strcmp(pkg, "com.bookedos.epdsettings")) switch_full_next = 1;   /* arriving on one of our pages: its first settled paint clears whatever was on the glass */
++            int from_ours = IS_PALMA && !strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg);
+             snprintf(fg_pkg, sizeof fg_pkg, "%s", pkg); fg_mode = m; owned_apply(); apply_mode(m); eng_on_fg(now(), pkg); switch_quiet_until = now() + switch_quiet_ms / 1000.0;
+             fg_event_at = now();
+-            fprintf(stderr, "epdbridge: foreground %s -> %s (event)\n", pkg, mode_names[m]); light_fg_at = now(); type_down_low = 0; type_prev_at = 0; type_owed = 0; type_plain_du = 0; kb_owed = 0; td_owed = 0;   /* a new app: not typing; the old field's cleanup, keys' band and deferred page are moot (the switch has its own clean; a late keys' DU drew a second full clean, 2026-10-26) */ if (dark_early_ok() || light_early_ok()) dark_early_until = now() + 0.9;
++            fprintf(stderr, "epdbridge: foreground %s -> %s (event)\n", pkg, mode_names[m]); light_fg_at = now(); type_down_low = 0; type_prev_at = 0; type_owed = 0; type_plain_du = 0; kb_owed = 0; td_owed = 0;   /* a new app: not typing; the old field's cleanup, keys' band and deferred page are moot (the switch has its own clean; a late keys' DU drew a second full clean, 2026-10-26) */ if (dark_early_ok() || light_early_ok()) dark_early_until = now() + 0.9; else if (from_ours) dark_early_until = 0;   /* what the Quick Panel armed for itself is not the app's */
++            if (IS_PALMA && !screen_off && !sleeping) look_tick(0);   /* the contrast of the screen that comes, before its first paint: up to 0.1 s later it showed the robot's greys too dark first */
+         }
+     }
+@@ -10312,4 +10315,8 @@
+     int panel = panel_front();
+     if (t < busy_until || driver_busy(t) || (t_down && !panel) || coord_hold(t)) return;
++    /* Coming home (2026-12-27: "refreshes are all strange"): the robot rests in greys now, and a two-tone first paint made
++       40,000 of its pixels black until the clean. Home is painted once, in greys, by the settle. A tap on the home screen
++       opens something: that keeps its fast first paint. */
++    if (IS_PALMA && !panel && home_launcher(fg_pkg) && touch_down_at < light_fg_at) { dark_early_until = 0; return; }
+     merge_fb = panel; int seen = detect_merge(); merge_fb = 0;
+     if (!seen || !light_big(rw, rh, SCREEN_W, SCREEN_H)) return;
+@@ -12102,9 +12109,12 @@
+             if (abox_rest_at > 0) {
+                 if (on || screen_off || sleeping || in_keyguard || strcmp(fg_pkg, "com.android.launcher3") || light_sys_at > abox_rest_at || t - abox_rest_at > 3.0) abox_rest_at = 0;
+-                else if (t - abox_rest_at >= 0.4 && t - last_frame >= 0.08 && t >= busy_until && !driver_busy(t)) {
++                else if (t - abox_rest_at >= 0.4 && t - last_frame >= 0.08 && !t_down && t >= busy_until && !driver_busy(t)) {
+                     if (refresh_rect(WAVE_GC16, 1, abox_l, abox_t, abox_w, abox_h) == 0) {
+                         abox_rest_at = 0; busy_until = now() + wave_gate(WAVE_GC16);
+-                        if (regions) detect_region_fb();
+-                        pending = 0; dirty = 0; burst = 0; light_ref_take();
++                        /* only the box went: a change outside it (the app drawer, an app) stays owed. The reference for the next
++                           screen's clean is the send's own (glass_from_plane); an old screenshot in its place made that clean a flash */
++                        int seen = regions ? detect_merge() : 1;
++                        if (seen && (!regions || rx + 16 < abox_l || ry + 16 < abox_t || rx + rw > abox_l + abox_w + 16 || ry + rh > abox_t + abox_h + 16)) { dirty = 1; last_frame = t; }
++                        else { pending = 0; dirty = 0; burst = 0; }
+                         fprintf(stderr, "epdbridge: anim_box: the still picture after it, one GC16 full of the box\n");
+                     }
