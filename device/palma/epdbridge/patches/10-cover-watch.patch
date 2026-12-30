@@ -59,8 +59,8 @@
 @@ -5508,5 +5529,5 @@
             unplug (E-Ink Settings, display off too) starts both waits from now; a missed word leaves the old behaviour. */
          if (atoi(ev + 14) == 0 && screen_off && !__atomic_load_n(&deep_asleep, __ATOMIC_ACQUIRE) && !off_bounce) {
--            double c = sleep_clock(); deep_off_at = c; off_since = c; sleep_alarm_arm();
-+            double c = sleep_clock(); deep_off_at = c; off_since = c; sleep_alarm_arm(); if (lc_watch_at > 0) lc_watch_at = boot_now();
+-            double c = sleep_clock(); deep_off_at = c; off_since = c; deep_retry_s = 0; deep_tries = 0; sleep_alarm_arm();
++            double c = sleep_clock(); deep_off_at = c; off_since = c; deep_retry_s = 0; deep_tries = 0; sleep_alarm_arm(); if (lc_watch_at > 0) lc_watch_at = boot_now();
              fprintf(stderr, "epdbridge: unplugged with the display off: extreme sleep and turn-off waits start now\n");
          }
 @@ -5516,5 +5537,5 @@
