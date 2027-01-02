@@ -1,0 +1,133 @@
+diff -ruN a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-28 21:23:51
++++ b/app/build.gradle.kts	2027-01-02 10:16:16
+@@ -17,8 +17,8 @@
+         targetSdk = 36
+         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
+         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
+-        versionCode = 35
+-        versionName = "0.1.32"
++        versionCode = 36
++        versionName = "0.1.33"
+     }
+ 
+     buildTypes {
+diff -ruN a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml	2026-12-25 22:03:29
++++ b/app/src/main/AndroidManifest.xml	2027-01-02 10:16:16
+@@ -58,7 +58,9 @@
+                 <data android:mimeType="vnd.android.cursor.dir/video" />
+             </intent-filter>
+         </activity>
+-        <receiver android:name=".CmdReceiver" android:exported="true">
++        <!-- Only the display daemon (root, which holds every permission) and adb may send these: without the permission any
++             installed app could change the display settings and scroll the app in front (2027-01-02). -->
++        <receiver android:name=".CmdReceiver" android:exported="true" android:permission="android.permission.DUMP">
+             <intent-filter><action android:name="com.bookedos.epdsettings.CMD" /></intent-filter>
+         </receiver>
+         <receiver android:name=".WallpaperReceiver" android:exported="true" android:permission="android.permission.SET_WALLPAPER">
+diff -ruN a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2026-12-28 21:23:51
++++ b/app/src/main/java/com/bookedos/epdsettings/QuickPanelActivity.kt	2027-01-02 10:16:16
+@@ -550,7 +550,7 @@
+             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+             setOnClickListener { UpdateNotice.open(this@QuickPanelActivity); finish() }
+         }.also { page.addView(it) }
+-        paintNotice(UpdateNotice.last(this))
++        paintNotice(UpdateNotice.last())
+         deepRow = LinearLayout(this).apply {
+             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = outline(false); setPadding(dp(12), dp(8), dp(12), dp(8))
+             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+diff -ruN a/app/src/main/java/com/bookedos/epdsettings/UpdateNotice.kt b/app/src/main/java/com/bookedos/epdsettings/UpdateNotice.kt
+--- a/app/src/main/java/com/bookedos/epdsettings/UpdateNotice.kt	2026-12-25 22:03:29
++++ b/app/src/main/java/com/bookedos/epdsettings/UpdateNotice.kt	2027-01-02 10:16:16
+@@ -10,26 +10,24 @@
+  * that was undone; empty when there is nothing. The Quick Panel shows it as a row (2026-11-05: the panel has
+  * no notification list, so an update only showed as an icon in the status bar).
+  *
+- * The line is the updater's own (com.bookedos.updater, NoticeProvider). The last answer is kept, so the row is there
+- * or not as the panel opens, and the updater is asked again behind it.
++ * The line is the updater's own (com.bookedos.updater, NoticeProvider). The last answer is kept in memory, so the row
++ * is there or not as the panel opens, and the updater is asked again behind it. Never on disk: a restart is what finishes an
++ * update, and an answer from before it is wrong after it (2027-01-02).
+  */
+ object UpdateNotice {
+     private const val UPDATER = "com.bookedos.updater"
+-    private val SOURCE: Uri = Uri.parse("content://$UPDATER.notice")
+-    private const val PREFS = "update_notice"
+-    private const val KEY = "text"
++    private val SOURCE: Uri get() = Uri.parse("content://$UPDATER.notice")
++    @Volatile private var kept = ""
+ 
+-    private fun prefs(ctx: Context) = ctx.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++    /** What the updater said the last time it was asked since this process started; empty before that. */
++    fun last(): String = kept
+ 
+-    /** What the updater said the last time it was asked. */
+-    fun last(ctx: Context): String = prefs(ctx).getString(KEY, "") ?: ""
+-
+     /** Asks the updater, which is another process: never on the main thread. Keeps the answer and returns it. */
+     fun ask(ctx: Context): String {
+         val text = try {
+             ctx.contentResolver.call(SOURCE, "notice", null, null)?.getString("text")?.lineSequence()?.firstOrNull()?.trim()?.take(80) ?: ""
+         } catch (_: Exception) { "" }                       // no updater on this system: nothing to tell
+-        if (text != last(ctx)) prefs(ctx).edit().putString(KEY, text).apply()
++        kept = text
+         return text
+     }
+ 
+diff -ruN a/app/src/test/java/com/bookedos/epdsettings/CommandsClosedTest.kt b/app/src/test/java/com/bookedos/epdsettings/CommandsClosedTest.kt
+--- a/app/src/test/java/com/bookedos/epdsettings/CommandsClosedTest.kt	1969-12-31 17:00:00
++++ b/app/src/test/java/com/bookedos/epdsettings/CommandsClosedTest.kt	2027-01-02 10:16:16
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.epdsettings
++
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class CommandsClosedTest {
++    /** Commands (ink boost, preset, scroll the app in front) are taken from the bridge and adb only (2026-12-28). */
++    @Test fun onlyAHolderOfDumpCanSendCommands() {
++        val m = java.io.File("src/main/AndroidManifest.xml").readText()
++        val tag = Regex("<receiver[^>]*\"\\.CmdReceiver\"[^>]*>").find(m)!!.value
++        assertTrue(tag, "android:permission=\"android.permission.DUMP\"" in tag)
++    }
++}
+diff -ruN a/app/src/test/java/com/bookedos/epdsettings/UpdateNoticeTest.kt b/app/src/test/java/com/bookedos/epdsettings/UpdateNoticeTest.kt
+--- a/app/src/test/java/com/bookedos/epdsettings/UpdateNoticeTest.kt	1969-12-31 17:00:00
++++ b/app/src/test/java/com/bookedos/epdsettings/UpdateNoticeTest.kt	2027-01-02 10:16:16
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.epdsettings
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Test
++import java.net.URLClassLoader
++
++class UpdateNoticeTest {
++    private val name = "com.bookedos.epdsettings.UpdateNotice"
++
++    /** The class as a newly started process has it: loaded afresh, sharing nothing with any other. */
++    private fun fresh(): Class<*> {
++        val paths = System.getProperty("java.class.path")!!.split(java.io.File.pathSeparator).map { java.io.File(it).toURI().toURL() }.toTypedArray()
++        val own = object : URLClassLoader(paths, javaClass.classLoader) {
++            override fun loadClass(n: String, resolve: Boolean): Class<*> =
++                if (n == name) findLoadedClass(n) ?: findClass(n) else super.loadClass(n, resolve)
++        }
++        return Class.forName(name, true, own)
++    }
++
++    private fun last(c: Class<*>): Any? = c.getMethod("last").invoke(c.getField("INSTANCE").get(null))
++
++    /** 2027-01-02: an update finished by a restart was still announced the first time the panel opened after it. */
++    @Test fun anAnswerFromBeforeARestartIsGoneAfterIt() {
++        val before = fresh()
++        before.getDeclaredField("kept").apply { isAccessible = true }.set(null, "BookedOS 1.1.17 is available")
++        assertEquals("BookedOS 1.1.17 is available", last(before))
++        assertEquals("", last(fresh()))
++        val text = java.io.File("src/main/java/com/bookedos/epdsettings/UpdateNotice.kt").readText()
++        assertFalse("the line is never written to disk", "SharedPreferences" in text || "java.io" in text)
++    }
++}

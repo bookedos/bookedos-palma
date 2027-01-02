@@ -8,7 +8,7 @@ books, notes, settings and apps stay as they are.
 
 **If the new version does not start well, the Palma goes back to the one before by itself.** The old files are kept until it has.
 
-Choose **Stable**, the default, or **Beta** for versions still being tested.
+There is one kind of update, the same for everyone. (1.0.6 itself still shows a choice of Stable and Beta. Leave it on Stable.)
 
 ## From 1.0.5 or older
 

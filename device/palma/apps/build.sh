@@ -8,6 +8,7 @@ SHARED="${BOOKEDOS_SHARED:-$ROOT/downloads/shared}"; BASE_COMMIT="${BOOKEDOS_BAS
 W="$ROOT/downloads/palma-src"
 rm -rf "$W/apps/$A"; mkdir -p "$W"; git -C "$SHARED" archive $BASE_COMMIT apps/$A libs apps/reader | tar -x -C "$W"
 for p in "$HERE/$A"/*.patch; do patch -s -p1 -d "$W/apps/$A" < "$p"; echo "applied $(basename "$p")"; done
+if [ -d "$HERE/$A/files" ]; then cp -R "$HERE/$A/files/" "$W/apps/$A/"; fi      # what a patch cannot carry (pictures)
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk"
 (cd "$W/apps/$A" && ./gradlew -q assembleDebug 2>&1 | grep -v '^w:' || true)
 F="$W/apps/$A/app/build/outputs/apk/debug/app-debug.apk"; H=$(shasum -a 256 "$F" | cut -c1-12)

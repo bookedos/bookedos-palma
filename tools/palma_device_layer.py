@@ -175,8 +175,9 @@ UPDATE_BASE = ("palma1-1.0.6", "1.0.6")
 
 
 EDITS = [
-    # 2027-01-01: the Palma's own update lists, and the updater at work while the device is idle
-    ("/system/etc/bookedos/channel.json", lambda t: edit_times("go7-lineage", "palma1-lineage", 3)(t)),
+    # 2027-01-01: the Palma's own update list, and the updater at work while the device is idle. One list for everybody since
+    # 1.0.7 (2027-01-02); palma1-lineage-beta stays published for a 1.0.6 that picked it
+    ("/system/etc/bookedos/channel.json", lambda t: edit_times("go7-lineage", "palma1-lineage", 2)(edit_once(',\n  "go7-lineage-beta"', "")(t))),
     ("/system/etc/sysconfig/bookedupdater.xml", edit_once("</config>", """    <!-- An update the person started goes on with the screen off: in Doze the app would lose the network and its wake
          lock. It runs nothing else but the daily check, and that is a job Doze still holds back. -->
     <allow-in-power-save package="com.bookedos.updater"/>

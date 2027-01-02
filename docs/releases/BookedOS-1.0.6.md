@@ -17,8 +17,8 @@ sha256 `d2598f180c9087f821e1958dbe6cbfb6cf9a2418052c262e12de1a4360285f1d`. Downl
   10 scrolls or app changes. See [REFRESH.md](../REFRESH.md).
 
 - **Updates on the device.** Settings > System > System updates looks for a new version, downloads it and installs it, also with
-  the screen off. If the new version does not start well, the Palma goes back to the one before. Both were tried on a Palma with practice updates, not yet with
-  a real one. See [UPDATES.md](../UPDATES.md).
+  the screen off. If the new version does not start well, the Palma goes back to the one before. A Palma has
+  since gone from 1.0.6 to 1.0.7 this way, over Wi-Fi. Going back was tried with practice updates only. See [UPDATES.md](../UPDATES.md).
 - **The status bar stays off a full-screen page.** After a notification popped up, the bar could stay on top of a book.
 
 Installing this version erases the Palma once more, as the first install did. Later versions arrive as updates and keep everything.
@@ -52,9 +52,10 @@ Palma 2 Pro.
 - Closing the cover takes about 4 seconds to put it to sleep.
 - The screen cannot be mirrored to a TV.
 - Coming from 1.0.5 or older needs the computer, and that erases the Palma.
-- A swipe down for notifications can now and then show an empty page. Close it and swipe again.
-- The Quick Panel can still say an update is available right after you installed it. It is gone the next time you open the panel.
-- Brave and other browsers based on Chromium can show blank pages while USB debugging is off.
+- A swipe down for notifications can now and then show an empty page. Close it and swipe again. Fixed in 1.0.7.
+- The Quick Panel can still say an update is available right after you installed it. It is gone the next time you open the panel. Fixed in
+  1.0.7.
+- Brave and other browsers based on Chromium can show blank pages while USB debugging is off. Fixed in 1.0.7.
 - A photo of your own as wallpaper looks harsh in Light theme: nearly black and white.
 - The camera's live picture can still show a faint trace of what was there before when you move after holding still.
 - The 30 minutes before deep sleep, and before the cover stops waking it, have not been watched from start to finish on this

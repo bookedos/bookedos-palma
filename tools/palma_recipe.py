@@ -71,8 +71,8 @@ ADDITIONS = [
     #    release work) stay as they are. Drop this addition once the shared recipe pins builds that include it.
     #    Test system 33 (2026-12-02): the left button and power button slots (daemon = test system 31's plus only that change) on the Buttons page (E-Ink Settings 0.1.6).
     ('        bridge_bin, settings_apk = f"{CP4A_INPUTS}/epdbridge", f"{CP4A_INPUTS}/EpdSettings.apk"',
-     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.27742060efb3", '
-     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.77bde84ac4c7"'),
+     f'        bridge_bin, settings_apk = "{ROOT}/downloads/palma-inputs/epdbridge.a59056334409", '
+     f'"{ROOT}/downloads/palma-inputs/EpdSettings.apk.1867e827b4e4"'),
     # 8. (2026-12-26) Weather 1.1.8 and Feeds 0.1.2: the shared apps with the Palma's narrow-screen fixes (device/palma/apps)
     ('(f"{BASE}/apps/weather/dist/bookedweather-1.1.7.apk", "BookedWeather", "1c2047bd40a6")',
      f'("{ROOT}/downloads/palma-inputs/weather.apk.d4bb81161b39", "BookedWeather", "d4bb81161b39")'),
@@ -82,17 +82,18 @@ ADDITIONS = [
     ('            apk = f"{CP4A_INPUTS}/{name}.apk"   # pinned in CP4A_INPUT_PINS\n',
      '            apk = f"{CP4A_INPUTS}/{name}.apk"   # pinned in CP4A_INPUT_PINS\n'
      f'        if lineage and name == "BookedReader": apk = "{ROOT}/downloads/palma-inputs/reader.apk.e57921ecd3a9"\n'),
-    # 11. (2026-12-31) the status bar leaves a full-screen page again after a pop-up notification: tools/patch-systemui-headsup.py
+    # 11. (2026-12-31) the status bar leaves a full-screen page again after a pop-up notification: tools/patch-systemui-headsup.py.
+    #     (2027-01-02) a finger left down a little longer no longer turns the notification list into an empty page: tools/patch-systemui-longpress.py
     ('SYSTEMUI_TOOLS + ("patch-systemui-keyguardbar.py", "patch-systemui-immersive.py")',
-     f'SYSTEMUI_TOOLS + ("patch-systemui-keyguardbar.py", "patch-systemui-immersive.py", "{ROOT}/tools/patch-systemui-headsup.py")'),
+     f'SYSTEMUI_TOOLS + ("patch-systemui-keyguardbar.py", "patch-systemui-immersive.py", "{ROOT}/tools/patch-systemui-headsup.py", "{ROOT}/tools/patch-systemui-longpress.py")'),
     ('[sys.executable, "-I", f"{BASE}/tools/{t}", local]', '[sys.executable, "-I", t if t.startswith("/") else f"{BASE}/tools/{t}", local]'),
     # 13. (2027-01-01) the early boot guard can undo a small update: it takes init's read-only mark off the system's device first
     # (device/palma/apps/updater/03-undo-at-early-init.patch). Without it a bad update restarted for ever
     ('EARLYGUARD = f"{UPDATER_SYS}/earlyguard/bookedos-earlyguard"', f'EARLYGUARD = "{ROOT}/downloads/palma-inputs/earlyguard.1f5da79e33ca"'),
     # 12. (2027-01-01) the updater, built here from the frozen source plus device/palma/apps/updater/*.patch: it goes on with the
     # screen off. The layer names the Palma's own update lists and keeps it in the image
-    ('UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.6.apk"', f'UPDATER_APK = "{ROOT}/downloads/palma-inputs/updater.apk.b962711db2a2"'),
-    ('UPDATER_PIN = "f9d73a6d1b29"', 'UPDATER_PIN = "b962711db2a2"'),
+    ('UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.6.apk"', f'UPDATER_APK = "{ROOT}/downloads/palma-inputs/updater.apk.f6497fbaa2c8"'),
+    ('UPDATER_PIN = "f9d73a6d1b29"', 'UPDATER_PIN = "f6497fbaa2c8"'),
     # 9. (2026-12-27) the contrast of the stock refresh modes: see palma_colour_matrix
     ('    patch_cgroup2_mount(img, cmds, work)\n',
      '    patch_cgroup2_mount(img, cmds, work)\n    palma_colour_matrix(img, cmds, work, debugfs, put)\n'),
@@ -100,10 +101,10 @@ ADDITIONS = [
 # pins of the Palma inputs above (sha256, first 16): checked before the recipe runs
 PINS = {f"{ROOT}/downloads/palma-base/modules2/boox-tethering-ginkgo.capex": "d69e5c742045a4af",
         f"{ROOT}/downloads/palma-base/inputs/Jelly.apk": "9564d5b07d30",
-        f"{ROOT}/downloads/palma-inputs/epdbridge.27742060efb3": "27742060efb3",
-        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.77bde84ac4c7": "77bde84ac4c7",
+        f"{ROOT}/downloads/palma-inputs/epdbridge.a59056334409": "a59056334409",
+        f"{ROOT}/downloads/palma-inputs/EpdSettings.apk.1867e827b4e4": "1867e827b4e4",
         f"{ROOT}/downloads/palma-inputs/reader.apk.e57921ecd3a9": "e57921ecd3a9",
-        f"{ROOT}/downloads/palma-inputs/updater.apk.b962711db2a2": "b962711db2a2",
+        f"{ROOT}/downloads/palma-inputs/updater.apk.f6497fbaa2c8": "f6497fbaa2c8",
         f"{ROOT}/downloads/palma-inputs/earlyguard.1f5da79e33ca": "1f5da79e33ca"}
 
 SF = "/system/bin/surfaceflinger"

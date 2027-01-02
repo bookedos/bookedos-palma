@@ -1,0 +1,1173 @@
+diff -ruN a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2027-01-01 22:32:01
++++ b/app/build.gradle.kts	2027-01-02 08:18:44
+@@ -15,8 +15,8 @@
+         // Built for BookedOS on the Go 7 and baked into its system image. Nothing older ever runs it.
+         minSdk = 34
+         targetSdk = 36
+-        versionCode = 16
+-        versionName = "1.4.10"
++        versionCode = 18
++        versionName = "1.4.12"
+     }
+ 
+     buildTypes {
+diff -ruN a/app/src/main/java/com/bookedos/updater/MainActivity.kt b/app/src/main/java/com/bookedos/updater/MainActivity.kt
+--- a/app/src/main/java/com/bookedos/updater/MainActivity.kt	2027-01-01 22:32:01
++++ b/app/src/main/java/com/bookedos/updater/MainActivity.kt	2027-01-02 08:18:44
+@@ -16,9 +16,9 @@
+ 
+ /**
+  * Settings > System > System update, in the BookedOS house style:
+- * a header with the system pages' back arrow, then one of three pages: System update, Update history, and a past
+- * release's notes. The arrow and the back gesture take the same path: notes to history, history to System update,
+- * System update back to where it was opened from (Settings or the Quick Panel). Going back never touches the update:
++ * a header with the system pages' back arrow, then one of three pages: System update, Past updates, and What's new (the
++ * offered update's notes or a past one's). The arrow and the back gesture take the same path: the notes to the page they
++ * were opened from, Past updates to System update, System update back to where it was opened from (Settings or the Quick Panel). Going back never touches the update:
+  * the work belongs to [Work], not to this page.
+  *
+  * Ink on paper, no motion, nothing shown for a moment and taken away again (no dialogs, no toasts).
+@@ -34,7 +34,9 @@
+     lateinit var notesPage: NotesPage; private set
+     private lateinit var region: DaemonRegion
+     var page = Page.MAIN; private set
+-    private var notesOf: HistoryLine? = null
++    /** What the What's new page shows, and the page it was opened from (and goes back to). */
++    private var notesOf: Notes? = null
++    private var notesFrom = Page.MAIN
+     private var shown = false
+     private var lastHeading: String? = null
+     private var lastLines: List<String>? = null
+@@ -47,8 +49,8 @@
+         updates = Work.init(this)
+         header = HeaderView(this)
+         frame = FrameLayout(this).apply { layoutParams = Ui.fill() }
+-        main = MainPage(this, onAction = ::act, onHistory = { open(Page.HISTORY) }, onFeed = { Work.selectFeed(it) })
+-        history = HistoryPage(this) { h -> notesOf = h; open(Page.NOTES) }
++        main = MainPage(this, onAction = ::act, onHistory = { open(Page.HISTORY) }, onNotes = { openNotes(offeredNotes(state()), Page.MAIN) })
++        history = HistoryPage(this) { h -> openNotes(pastNotes(h), Page.HISTORY) }
+         notesPage = NotesPage(this)
+         for (v in listOf(main, history, notesPage)) frame.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+         val root = Ui.vertical(this).apply {
+@@ -63,11 +65,13 @@
+         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+         // where the person was, after a change of font size or Dark theme
+         savedInstanceState?.let { s ->
+-            val h = s.getString("notes_name")
+-            val wanted = runCatching { Page.valueOf(s.getString("page") ?: "MAIN") }.getOrDefault(Page.MAIN)
+-            page = wanted
+-            if (wanted == Page.NOTES) notesOf = PageState.history(updates.status(), java.util.Locale.getDefault()).firstOrNull { it.name == h && it.notes != null }
+-            if (page == Page.NOTES && notesOf == null) page = Page.HISTORY
++            page = runCatching { Page.valueOf(s.getString("page") ?: "MAIN") }.getOrDefault(Page.MAIN)
++            if (page == Page.NOTES) {
++                notesFrom = if (s.getBoolean("notes_past")) Page.HISTORY else Page.MAIN
++                val now = state()
++                notesOf = if (notesFrom == Page.MAIN) offeredNotes(now) else now.history.mapNotNull { pastNotes(it) }.firstOrNull { it.name == s.getString("notes_name") && it.line == s.getString("notes_line") }
++                if (notesOf == null) page = notesFrom
++            }
+         }
+         CheckJob.schedule(this)
+         show()
+@@ -77,6 +81,8 @@
+         super.onSaveInstanceState(outState)
+         outState.putString("page", page.name)
+         outState.putString("notes_name", notesOf?.name)
++        outState.putString("notes_line", notesOf?.line)
++        outState.putBoolean("notes_past", notesFrom == Page.HISTORY)
+     }
+ 
+     override fun onResume() {
+@@ -102,10 +108,14 @@
+ 
+     private fun open(p: Page) { page = p; show() }
+ 
++    private fun openNotes(n: Notes?, from: Page) { if (n != null) { notesOf = n; notesFrom = from; open(Page.NOTES) } }
++    private fun offeredNotes(s: PageState): Notes? = s.notes?.let { Notes(s.notesName ?: "BookedOS", s.notesLine ?: "", it) }
++    private fun pastNotes(h: HistoryLine): Notes? = h.notes?.let { Notes("BookedOS ${h.name}", "${h.result}, ${h.date}", it) }
++
+     /** The arrow and the back gesture: one path, and never a request to the engine. */
+     fun navigateBack() {
+         when (page) {
+-            Page.NOTES -> open(Page.HISTORY)
++            Page.NOTES -> open(notesFrom)
+             Page.HISTORY -> open(Page.MAIN)
+             Page.MAIN -> finish()
+         }
+@@ -117,8 +127,8 @@
+         notesPage.visibility = if (page == Page.NOTES) View.VISIBLE else View.GONE
+         when (page) {
+             Page.MAIN -> { header.setTitle("System update"); header.setNavigation("Back") { navigateBack() } }
+-            Page.HISTORY -> { header.setTitle("Update history"); header.setNavigation("Back to System update") { navigateBack() } }
+-            Page.NOTES -> { header.setTitle("Release notes"); header.setNavigation("Back to Update history") { navigateBack() } }
++            Page.HISTORY -> { header.setTitle("Past updates"); header.setNavigation("Back to System update") { navigateBack() } }
++            Page.NOTES -> { header.setTitle("What's new"); header.setNavigation(if (notesFrom == Page.HISTORY) "Back to Past updates" else "Back to System update") { navigateBack() } }
+         }
+         notesOf?.let { if (page == Page.NOTES) notesPage.bind(it) }
+         render()
+@@ -140,19 +150,19 @@
+             offeredName = offered?.name, offeredSize = offered?.size ?: 0, offeredNotes = offered?.notes,
+             phase = Work.phase, percent = Work.percent, workingOn = Work.workingOn,
+             message = Work.message, checkedAt = updates.checkedAt,
+-            feeds = channel?.feeds ?: emptyList(), feed = updates.feed(channel), minutesLeft = Work.minutesLeft,
++            minutesLeft = Work.minutesLeft,
+         ))
+     }
+ 
+     private fun render() {
+         val s = state()
+         main.bind(s)
+-        history.bind(s.history)
++        history.bind(s)
+         // the percent and the time left change by themselves: ask the daemon for those lines' boxes (no flash, no full refresh)
+         val busy = Work.busy
+         // the screen stays on while the page shows an update going in; the power button and the cover still turn it off
+         if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+-        if (busy && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading) }
++        if (busy && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading); region.region(main.bar) }
+         if (busy && lastLines != null && lastLines != s.lines) main.lines.post { region.region(main.lines) }
+         lastHeading = s.heading; lastLines = s.lines
+         if ((updates.status()?.get("state") as? String) == "confirming") Work.askAgainLater { shown }
+@@ -171,7 +181,7 @@
+     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+         if (keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
+             val used = when (page) {
+-                Page.MAIN -> main.notes.onPageKey(keyCode)
++                Page.MAIN -> false
+                 Page.HISTORY -> history.list.onPageKey(keyCode)
+                 Page.NOTES -> notesPage.notes.onPageKey(keyCode)
+             }
+diff -ruN a/app/src/main/java/com/bookedos/updater/PageState.kt b/app/src/main/java/com/bookedos/updater/PageState.kt
+--- a/app/src/main/java/com/bookedos/updater/PageState.kt	2027-01-01 22:32:01
++++ b/app/src/main/java/com/bookedos/updater/PageState.kt	2027-01-02 10:16:27
+@@ -13,32 +13,37 @@
+  */
+ enum class Phase { IDLE, CHECKING, DOWNLOADING, INSTALLING, RESTARTING }
+ 
+-enum class MainAction(val label: String) { CHECK("Check for update"), INSTALL("Download and install"), RESTART("Restart now"), ACK("OK") }
++enum class MainAction(val label: String) { CHECK("Check for updates"), INSTALL("Download and install"), RESTART("Restart now"), ACK("OK") }
+ 
+-/** One of the image's feeds the person can pick (Stable, Beta). */
+-data class FeedOption(val name: String, val label: String, val selected: Boolean)
+-
+-/** One line of the update history. */
++/** One line of the past updates. */
+ data class HistoryLine(val name: String, val result: String, val date: String, val notes: String?)
+ 
++/**
++ * One message and one thing to press (2027-01-02): the
++ * wordmark, a heading, one or two short lines, and the action. What's new and the past updates are pages of their own.
++ */
+ data class PageState(
+-    val installedName: String?,
+-    val installedBuild: Long?,
+     val heading: String,
+     /** One or two short lines under the heading. */
+     val lines: List<String>,
+-    /** The persistent error box, or null. */
++    /** How far the download or install is, or null when there is no bar. */
++    val progress: Int?,
++    /** What went wrong, as the work said it; the heading and lines already tell it. */
+     val error: String?,
+-    /** The release notes shown on the page, or null. */
++    /** The offered update's notes, for the What's new page, and the line over them; null when nothing is offered. */
+     val notes: String?,
+-    /** With no notes, the latest history entry as one line, or null. */
+-    val summary: String?,
++    val notesName: String?,
++    val notesLine: String?,
+     val action: MainAction?,
++    /** The button's words: the action's own, or "Try again" after an error. */
++    val actionLabel: String?,
++    /** Filled when there is something to do; outlined when all is well. */
++    val actionFilled: Boolean,
+     /** The test channel's address, shown only for a test channel. */
+     val testChannel: String?,
+     val history: List<HistoryLine>,
+-    /** Stable or Beta: shown when the image offers more than one feed (not on a test channel). */
+-    val feeds: List<FeedOption> = emptyList(),
++    val installedName: String?,
++    val installedBuild: Long?,
+ ) {
+     companion object {
+         /** The inputs, gathered by Work; [now] and [locale] are passed in for the tests. */
+@@ -58,11 +63,9 @@
+             val message: String?,
+             val checkedAt: Long,
+             val locale: Locale = Locale.getDefault(),
+-            /** The channel's feeds and the one picked. */
+-            val feeds: List<String> = emptyList(),
+-            val feed: String? = null,
+             /** Minutes left of the download or install, once that can be said. */
+             val minutesLeft: Int? = null,
++            val now: Long = System.currentTimeMillis(),
+         )
+ 
+         fun of(i: Input): PageState {
+@@ -72,106 +75,116 @@
+             val rolled = s?.get("rolled_back") as? Map<*, *>
+             val history = history(s, i.locale)
+             val offered = i.offeredName
+-            val working = offered ?: i.workingOn
+-            val installed = i.installedName
++            // the wordmark over the heading says BookedOS; the lines say which
++            val installed = i.installedName?.let { "Version $it" } ?: "The version before"
++            val error = i.message?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.last() in ".!?") it else "$it." }
+ 
+-            var heading: String
++            val heading: String
+             var lines: List<String> = emptyList()
+-            var notes: String? = null
++            var progress: Int? = null
+             var action: MainAction? = null
++            var label: String? = null
++            var allWell = false                                      // nothing to do: the button is only outlined
++            var saysError = false                                   // the heading and lines are the error itself
+             when {
+                 rolled != null -> {
+-                    val name = rolled["name"] as? String
+-                    if (rolled["reason"] == "interrupted") {
+-                        heading = "The update was interrupted"
+-                        lines = listOf("The update${name?.let { " to BookedOS $it" } ?: ""} was interrupted before it finished, so nothing was changed.")
+-                    } else {
+-                        heading = "The update was undone"
+-                        // what the start was missing, when the engine kept it (updater 1.4.6): the words to pass on with a report
+-                        val why = ((s?.get("unwell") as? Map<*, *>)?.get("why") as? String)?.takeIf { it.isNotBlank() && rolled["reason"] == "health" }
+-                        lines = listOf("The device could not start on BookedOS ${name ?: "the update"}, so it went back to ${installed?.let { "BookedOS $it" } ?: "the version before"}.") +
+-                            listOfNotNull(why?.let { "What it found: $it." })
+-                    }
++                    heading = if (rolled["reason"] == "interrupted") "Update interrupted" else "Update undone"
++                    // what the start was missing, when the engine kept it (updater 1.4.6): the words to pass on with a report
++                    val why = ((s?.get("unwell") as? Map<*, *>)?.get("why") as? String)?.takeIf { it.isNotBlank() && rolled["reason"] == "health" }
++                    lines = listOfNotNull("Your device is fine.", "$installed is still installed.", why?.let { "What it found: $it." })
+                     action = MainAction.ACK
+                 }
+                 i.phase == Phase.RESTARTING -> {
+-                    heading = "Restarting…"
+-                    lines = listOf(working?.let { "Finishing the installation of BookedOS $it." } ?: "Finishing the installation.")
++                    heading = "Restarting"
++                    lines = listOf("This can take a few minutes.")
+                 }
+                 state == "restart" && pending != null -> {
+                     heading = "Restart to finish"
+-                    lines = listOf("BookedOS ${pending["name"]} is ready.")
+-                    notes = pending["notes"] as? String
++                    lines = listOf("Version ${pending["name"]} is ready.")
+                     action = MainAction.RESTART
+                 }
+                 state == "confirming" -> {
+                     heading = "Finishing the update"
+-                    lines = listOf("The device is checking that ${pending?.get("name")?.let { "BookedOS $it" } ?: "the update"} starts well.")
++                    lines = listOf(pending?.get("name")?.let { "Version $it" } ?: installed)
+                 }
+                 i.phase == Phase.CHECKING -> {
+-                    heading = "Checking for an update"
+-                    lines = listOfNotNull(lastChecked(i.checkedAt, i.locale))
++                    heading = "Checking for updates"
++                    lines = listOf(installed)
+                 }
+                 i.phase == Phase.DOWNLOADING && offered != null -> {
+-                    heading = "Downloading ${i.percent / 10 * 10}%"
+-                    lines = listOfNotNull("BookedOS $offered, ${size(i.offeredSize)}", i.minutesLeft?.let { Progress.words(it) })
+-                    notes = i.offeredNotes
++                    progress = i.percent / 10 * 10
++                    heading = "Downloading $progress%"
++                    lines = listOfNotNull(i.minutesLeft?.let { Progress.words(it) }, KEEP_READING)
+                 }
+                 i.phase == Phase.INSTALLING -> {
+-                    // percent 0: the engine has not said yet
+-                    heading = if (i.percent > 0) "Installing ${i.percent / Work.STEP * Work.STEP}%" else working?.let { "Installing BookedOS $it" } ?: "Installing the update"
+-                    lines = if (i.percent > 0) listOfNotNull(working?.let { "BookedOS $it" }, "${i.minutesLeft?.let { Progress.words(it) } ?: "This can take a few minutes."} Keep the device on.")
+-                        else listOf("This can take a few minutes. Keep the device on.")
+-                    notes = if (offered != null) i.offeredNotes else null
++                    progress = i.percent / Work.STEP * Work.STEP
++                    heading = if (progress > 0) "Installing $progress%" else "Installing"
++                    lines = listOf(i.minutesLeft?.let { Progress.words(it) } ?: howLong(if (offered != null) i.offeredSize else 0), KEEP_READING)
+                 }
++                // an error with nothing under way: it is the message, and the button tries the same thing again
++                error != null -> {
++                    saysError = true
++                    action = if (offered != null) MainAction.INSTALL else if (i.channelSet) MainAction.CHECK else null
++                    when {
++                        error.startsWith("Charge") -> { heading = "Charge your device"; label = MainAction.INSTALL.label; lines = listOf(error) }
++                        "could not be reached" in error -> { heading = "No connection"; label = "Try again"; lines = listOf("Check your Wi-Fi, then try again.") }
++                        else -> { heading = "That did not work"; label = "Try again"; lines = listOf(error) }
++                    }
++                }
+                 offered != null -> {
+-                    heading = "BookedOS $offered is available"
+-                    lines = listOf("${size(i.offeredSize)}. A restart finishes it.")
+-                    notes = i.offeredNotes
++                    heading = "Update available"
++                    lines = listOf("Version $offered, ${size(i.offeredSize)}", "You'll need to restart.")
+                     action = MainAction.INSTALL
+                 }
+                 !i.channelSet -> {
+                     heading = "Updates are not set up"
+-                    lines = listOf("No update channel is set on this device.")
++                    lines = listOf("This system does not get updates by itself.")
+                 }
+                 i.checkedAt > 0 -> {
+-                    heading = "Your device is up to date"
+-                    lines = listOfNotNull(lastChecked(i.checkedAt, i.locale))
+-                    action = MainAction.CHECK
++                    heading = "You're up to date"
++                    lines = listOf(installed, lastChecked(i.checkedAt, i.now, i.locale))
++                    action = MainAction.CHECK; allWell = true
+                 }
+                 else -> {
+-                    heading = "Not checked yet"
+-                    lines = listOf("Check to see whether an update is available.")
+-                    action = MainAction.CHECK
++                    heading = "Check for updates"
++                    lines = listOf(installed)
++                    action = MainAction.CHECK; label = "Check now"
+                 }
+             }
+-            val shownNotes = notes?.let { plain(it) }?.takeIf { it.isNotBlank() }
+-            val summary = if (shownNotes == null) history.firstOrNull()?.let { "Last update: BookedOS ${it.name}\n${it.result}, ${it.date}" } else null
++            if (error != null && !saysError) lines = lines + error
++            val notes = if (offered != null && action == MainAction.INSTALL && !saysError) i.offeredNotes?.let { plain(it) }?.takeIf { it.isNotBlank() } else null
+             return PageState(
+-                installedName = installed, installedBuild = i.installedBuild,
+-                heading = heading, lines = lines, error = i.message, notes = shownNotes, summary = summary,
+-                action = action, testChannel = i.testChannel, history = history,
+-                feeds = if (i.feeds.size < 2 || i.testChannel != null) emptyList() else i.feeds.map { FeedOption(it, label(it), it == i.feed) },
++                heading = heading, lines = lines, progress = progress, error = error,
++                notes = notes, notesName = offered?.let { "BookedOS $it" }, notesLine = offered?.let { size(i.offeredSize) },
++                action = action, actionLabel = action?.let { label ?: it.label }, actionFilled = !allWell,
++                testChannel = i.testChannel, history = history, installedName = i.installedName, installedBuild = i.installedBuild,
+             )
+         }
+ 
+-        /** go7-lineage-stable reads Stable, go7-lineage-beta Beta. */
+-        fun label(feed: String): String = feed.substringAfterLast('-').replaceFirstChar { it.titlecase(Locale.US) }
++        /** True since 1.1.15: the work holds the device awake with the screen off and the page left (KeepGoing). */
++        private const val KEEP_READING = "You can keep reading or turn the screen off."
++        private const val SMALL = 200L shl 20
+ 
++        /** Before the engine can tell the time: a whole system takes long, a small update does not. */
++        private fun howLong(size: Long): String = when {
++            size <= 0 -> "This can take a while."
++            size < SMALL -> "This can take a few minutes."
++            else -> "This can take up to 45 minutes."
++        }
++
+         /** Newest first. */
+         fun history(status: Map<String, Any?>?, locale: Locale): List<HistoryLine> =
+             ((status?.get("history") as? List<*>)?.filterIsInstance<Map<*, *>>() ?: emptyList()).reversed().map { h ->
+-                val result = when (h["result"]) {
+-                    "installed" -> "Installed"
+-                    "undone" -> "Could not start, undone"
+-                    else -> "Interrupted, nothing changed"
+-                }
++                val result = when (h["result"]) { "installed" -> "Installed"; "undone" -> "Undone"; else -> "Interrupted" }
+                 val date = try { DateFormat.getDateInstance(DateFormat.MEDIUM, locale).format(Date.from(Instant.parse(h["at"] as String))) } catch (_: Exception) { "Date unavailable" }
+                 HistoryLine(h["name"] as? String ?: "unknown", result, date, (h["notes"] as? String)?.takeIf { h["result"] == "installed" }?.let { plain(it) })
+             }
+ 
+-        private fun lastChecked(at: Long, locale: Locale): String? =
+-            if (at > 0) "Last checked ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).format(Date(at))}" else null
++        private fun lastChecked(at: Long, now: Long, locale: Locale): String {
++            val time = DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(at))
++            val day = DateFormat.getDateInstance(DateFormat.MEDIUM, locale)
++            return if (day.format(Date(at)) == day.format(Date(now))) "Checked today at $time" else "Checked ${day.format(Date(at))} at $time"
++        }
+ 
+         /** The notes are plain text with "- " lists; shown as written, with a dot for each list line. */
+         fun plain(notes: String): String = notes.trim().lines().joinToString("\n") { l ->
+@@ -179,9 +192,11 @@
+             if (t.startsWith("- ") || t.startsWith("* ")) "• " + t.substring(2) else t.removePrefix("## ").removePrefix("# ")
+         }
+ 
++        private fun one(v: Double) = String.format(Locale.US, "%.1f", v).removeSuffix(".0")
++
+         fun size(bytes: Long): String = when {
+-            bytes >= 1L shl 30 -> String.format(Locale.US, "%.1f GB", bytes / 1073741824.0)
+-            bytes >= 1L shl 20 -> String.format(Locale.US, "%.1f MB", bytes / 1048576.0)
++            bytes >= 1L shl 30 -> one(bytes / 1073741824.0) + " GB"
++            bytes >= 1L shl 20 -> one(bytes / 1048576.0) + " MB"
+             bytes >= 1L shl 10 -> "${bytes / 1024} KB"
+             else -> "$bytes bytes"
+         }
+diff -ruN a/app/src/main/java/com/bookedos/updater/Pages.kt b/app/src/main/java/com/bookedos/updater/Pages.kt
+--- a/app/src/main/java/com/bookedos/updater/Pages.kt	2027-01-01 22:32:01
++++ b/app/src/main/java/com/bookedos/updater/Pages.kt	2027-01-02 10:16:27
+@@ -2,12 +2,15 @@
+ package com.bookedos.updater
+ 
+ import android.content.Context
++import android.content.res.ColorStateList
+ import android.view.Gravity
+ import android.view.View
+ import android.view.ViewGroup
++import android.widget.ImageView
+ import android.widget.LinearLayout
+ import android.widget.TextView
+-import com.bookedos.ui.ActionRow
++import com.bookedos.ui.Icon
++import com.bookedos.ui.IconDrawable
+ import com.bookedos.ui.PagedListView
+ import com.bookedos.ui.Palette
+ import com.bookedos.ui.Ui
+@@ -20,139 +23,132 @@
+     if (visibility != show) visibility = show
+ }
+ 
+-private fun Context.margins(v: View, top: Float = 0f): View = v.apply {
+-    setPadding(Ui.dp(context, Ui.MARGIN_DP), Ui.dp(context, top), Ui.dp(context, Ui.MARGIN_DP), 0)
++/** A row of its own at the foot or in a list: a name, a chevron, the whole width to tap. */
++private fun rowBackground(v: View, label: String, onClick: () -> Unit) = v.apply {
++    isClickable = true; isFocusable = true; contentDescription = label
++    setOnClickListener { onClick() }
+ }
+ 
++private fun chevron(ctx: Context): View = ImageView(ctx).apply {
++    setImageDrawable(IconDrawable(Icon.NEXT, Ui.dp(ctx, 24f), Palette.INK))
++    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++}
++
+ /**
+- * The System update page under the header (agreed design, contract 3): the installed version, the status, the error
+- * box, the notes or the last update, the test channel, and one action row (the main action filled, History outlined).
+- * Built once; [bind] changes only what changed.
++ * The System update page under the header (2027-01-02, one message and one thing to press): the wordmark, the heading, the
++ * progress bar while there is one, one or two lines, What's new when an update is offered; at the foot the one action
++ * and the way to the past updates. The heading and the action keep their place in every state. Built once; [bind]
++ * changes only what changed.
+  */
+-class MainPage(ctx: Context, private val onAction: (MainAction) -> Unit, private val onHistory: () -> Unit, private val onFeed: (String) -> Unit = {}) : LinearLayout(ctx) {
+-    private val installed = Ui.text(ctx, "", 18f, 700)
+-    private val build = Ui.digits(ctx, "", 16f)
+-    val heading: TextView = Ui.text(ctx, "", 28f, 700).apply { isAccessibilityHeading = true; maxLines = 3 }
+-    val lines: TextView = Ui.text(ctx, "", Ui.BODY_SP).apply { setLineSpacing(0f, 1.25f) }
+-    private val error = Ui.text(ctx, "", Ui.BODY_SP, 500).apply {
+-        setPadding(Ui.dp(ctx, 14f), Ui.dp(ctx, 12f), Ui.dp(ctx, 14f), Ui.dp(ctx, 12f))
+-        background = Ui.rounded(ctx, Palette.PAPER, Palette.INK, 10f, 2f)
+-        setLineSpacing(0f, 1.2f)
+-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++class MainPage(ctx: Context, private val onAction: (MainAction) -> Unit, onHistory: () -> Unit, onNotes: () -> Unit) : LinearLayout(ctx) {
++    /** The BookedOS wordmark alone (2027-01-02), branding/wordmark-mask.png; ink in both themes. */
++    private val wordmark = ImageView(ctx).apply {
++        setImageResource(R.drawable.bookedos_wordmark); imageTintList = ColorStateList.valueOf(Palette.INK)
++        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+     }
+-    private val notesTitle = Ui.text(ctx, "What's new", 18f, 700).apply { isAccessibilityHeading = true }
+-    val notes = PagedText(ctx)
+-    private val summary = Ui.text(ctx, "", 16f).apply { setLineSpacing(0f, 1.25f) }
+-    private val channel = Ui.text(ctx, "", 15f).apply { setLineSpacing(0f, 1.2f) }
+-    private val feedTitle = Ui.text(ctx, "Channel", 16f, 700).apply { isAccessibilityHeading = true }
+-    private val feedRow = ActionRow(ctx)
+-    private var shownFeeds: List<FeedOption>? = null
+-    private val actions = ActionRow(ctx)
+-    private var shownAction: MainAction? = null
+-    private var actionsBuilt = false
++    val heading: TextView = Ui.digits(ctx, "", 30f, 700).apply { isAccessibilityHeading = true; gravity = Gravity.CENTER; maxLines = 3 }
++    val bar = ProgressBar(ctx)
++    val lines: TextView = Ui.text(ctx, "", 18f).apply { setLineSpacing(0f, 1.4f); gravity = Gravity.CENTER }
++    private val whatsNew = Ui.button(ctx, "What's new", false, heightDp = 52f) { onNotes() }
++    private val channel = Ui.text(ctx, "", 15f).apply { gravity = Gravity.CENTER }
++    private val foot = Ui.vertical(ctx)
++    private var shownAction: Triple<MainAction, String, Boolean>? = null
+ 
+     init {
+         orientation = VERTICAL
+         val m = Ui.dp(ctx, Ui.MARGIN_DP)
+-        addView(Ui.vertical(ctx).apply {
+-            setPadding(m, Ui.dp(ctx, 8f), m, Ui.dp(ctx, 14f))
+-            addView(installed)
+-            addView(build, Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 6f) })
+-        })
++        fun centred(w: Int, h: Int, top: Float) = LayoutParams(w, h).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = Ui.dp(ctx, top) }
++        addView(wordmark, centred(Ui.dp(ctx, 268f), Ui.dp(ctx, 45f), 64f))
++        addView(heading, Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 48f); leftMargin = m; rightMargin = m })
++        addView(bar, centred(Ui.dp(ctx, 356f), Ui.dp(ctx, 16f), 24f))
++        addView(lines, Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 18f); leftMargin = m; rightMargin = m })
++        addView(whatsNew, centred(Ui.dp(ctx, 244f), Ui.dpText(ctx, 52f), 26f))
++        addView(View(ctx), Ui.fill())
++        addView(channel, Ui.matchWrap().apply { leftMargin = m; rightMargin = m; bottomMargin = Ui.dp(ctx, 10f) })
++        addView(foot, Ui.matchWrap().apply { leftMargin = m; rightMargin = m; bottomMargin = Ui.dp(ctx, 24f) })
+         addView(Ui.hairline(ctx))
+-        addView(Ui.vertical(ctx).apply {
+-            setPadding(m, Ui.dp(ctx, 20f), m, 0)
+-            addView(heading)
+-            addView(lines, Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 10f) })
+-            addView(error, Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 16f) })
+-        })
+-        addView(Ui.vertical(ctx).apply {
+-            layoutParams = Ui.fill()
+-            setPadding(m, Ui.dp(ctx, 22f), m, Ui.dp(ctx, 8f))
+-            addView(notesTitle)
+-            addView(notes, Ui.fill().apply { topMargin = Ui.dp(ctx, 10f) })
+-            addView(summary)
+-        })
+-        ctx.margins(channel)
+-        addView(channel, Ui.matchWrap().apply { bottomMargin = Ui.dp(ctx, 8f) })
+-        ctx.margins(feedTitle, 6f)
+-        addView(feedTitle)
+-        addView(feedRow)
+-        addView(actions)
+-        // About, last and quiet (2026-11-19): the app's name, its version and who made it
+-        addView(Ui.hairline(ctx).apply { (layoutParams as? MarginLayoutParams)?.topMargin = Ui.dp(ctx, 12f) })
+-        addView(Ui.vertical(ctx).apply {
+-            setPadding(m, Ui.dp(ctx, 14f), m, Ui.dp(ctx, 14f))
+-            addView(Ui.text(ctx, "About", 18f, 700).apply { isAccessibilityHeading = true })
+-            addView(Ui.text(ctx, ctx.applicationInfo.loadLabel(ctx.packageManager), 16f, 500), Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 8f) })
+-            val version = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+-            for (line in listOf("Version $version", "A BookedOS Development app, made in 2026"))
+-                addView(Ui.text(ctx, line, 15f), Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 4f) })
+-        })
++        addView(rowBackground(Ui.horizontal(ctx), "Past updates") { onHistory() }.apply {
++            setPadding(m, 0, Ui.dp(ctx, 14f), 0)
++            (this as LinearLayout).addView(Ui.text(ctx, "Past updates", 17f, 500), Ui.weighted())
++            addView(chevron(ctx))
++        }, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpText(ctx, 64f)))
+     }
+ 
+     fun bind(s: PageState) {
+-        installed.put(s.installedName?.let { "Installed: BookedOS $it" } ?: "Installed: BookedOS")
+-        build.put(s.installedBuild?.let { "Build $it" })
+         heading.put(s.heading)
++        val showBar = if (s.progress != null) View.VISIBLE else View.GONE
++        if (bar.visibility != showBar) bar.visibility = showBar
++        s.progress?.let { bar.percent = it }
++        lines.accessibilityLiveRegion = if (s.error != null) View.ACCESSIBILITY_LIVE_REGION_POLITE else View.ACCESSIBILITY_LIVE_REGION_NONE
+         lines.put(s.lines.joinToString("\n"))
+-        error.put(s.error)
+-        val hasNotes = s.notes != null
+-        notesTitle.visibility = if (hasNotes) View.VISIBLE else View.GONE
+-        notes.visibility = if (hasNotes) View.VISIBLE else View.GONE
+-        if (hasNotes) notes.setText(s.notes!!, keepPlace = true)
+-        summary.put(if (hasNotes) null else s.summary)
++        val showNotes = if (s.notes != null) View.VISIBLE else View.GONE
++        if (whatsNew.visibility != showNotes) whatsNew.visibility = showNotes
+         channel.put(s.testChannel?.let { "Test channel: $it" })
+-        if (s.feeds != shownFeeds) {
+-            shownFeeds = s.feeds
+-            feedTitle.visibility = if (s.feeds.isEmpty()) View.GONE else View.VISIBLE
+-            feedRow.set(*s.feeds.map { f -> ActionRow.Action(f.label, filled = f.selected) { if (!f.selected) onFeed(f.name) } }.toTypedArray())
++        val a = s.action?.let { Triple(it, s.actionLabel ?: it.label, s.actionFilled) }
++        if (a != shownAction) {
++            shownAction = a
++            foot.removeAllViews()
++            if (a != null) foot.addView(Ui.button(context, a.second, a.third, heightDp = 60f, labelSp = 18f) { onAction(a.first) },
++                LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpText(context, 60f)))
+         }
+-        if (!actionsBuilt || s.action != shownAction) {
+-            actionsBuilt = true; shownAction = s.action
+-            val history = ActionRow.Action("History") { onHistory() }
+-            val a = s.action
+-            if (a == null) actions.set(history) else actions.set(ActionRow.Action(a.label, filled = true) { onAction(a) }, history)
+-        }
+     }
+ }
+ 
+-/** Update history: paged rows, newest first; an installed row opens its release notes. */
++/** Past updates: paged rows, newest first; an installed one opens its notes. The app's About is at the foot. */
+ class HistoryPage(ctx: Context, private val onNotes: (HistoryLine) -> Unit) : LinearLayout(ctx) {
+     val list = PagedListView<HistoryLine>(ctx, ROW_DP) { h, _ -> row(h) }.apply {
+-        emptyText = "No update history yet"
++        emptyText = "No past updates yet"
+         hideSinglePage = true
+         layoutParams = Ui.fill()
+     }
++    private val system = Ui.text(ctx, "", 15f)
+     private var shown: List<HistoryLine>? = null
+ 
+     init {
+         orientation = VERTICAL
+         addView(list)
++        addView(Ui.hairline(ctx))
++        addView(Ui.vertical(ctx).apply {
++            val m = Ui.dp(ctx, Ui.MARGIN_DP)
++            setPadding(m, Ui.dp(ctx, 14f), m, Ui.dp(ctx, 14f))
++            addView(Ui.text(ctx, "About", 17f, 700).apply { isAccessibilityHeading = true })
++            val version = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
++            addView(system, Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 8f) })
++            for (line in listOf("${ctx.applicationInfo.loadLabel(ctx.packageManager)} version $version", "A BookedOS Development app, made in 2026"))
++                addView(Ui.text(ctx, line, 15f), Ui.matchWrap().apply { topMargin = Ui.dp(ctx, 4f) })
++        })
+     }
+ 
+-    fun bind(history: List<HistoryLine>) {
+-        if (history == shown) return
+-        shown = history
+-        list.setItems(history, PagedListView.Place.KEEP)
++    fun bind(s: PageState) {
++        system.put(listOfNotNull(s.installedName?.let { "BookedOS $it" }, s.installedBuild?.let { "build $it" }).joinToString(", "))
++        if (s.history == shown) return
++        shown = s.history
++        list.setItems(s.history, PagedListView.Place.KEEP)
+     }
+ 
+     private fun row(h: HistoryLine): View = Ui.vertical(context).apply {
+-        val m = Ui.dp(context, Ui.MARGIN_DP)
+-        setPadding(m, Ui.dp(context, 16f), m, 0)
+-        addView(Ui.text(context, "BookedOS ${h.name}", 18f, 700).apply { maxLines = 2 })
+-        addView(Ui.text(context, "${h.result}, ${h.date}", 16f).apply { maxLines = 2 }, Ui.matchWrap().apply { topMargin = Ui.dp(context, 6f) })
+-        if (h.notes != null) addView(Ui.button(context, "Release notes", false, heightDp = Ui.TAP_DP, labelSp = 15f) { onNotes(h) }.apply {
+-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dpText(context, Ui.TAP_DP)).apply { topMargin = Ui.dp(context, 10f) }
+-        })
+-        addView(View(context), Ui.fill())
++        addView(Ui.horizontal(context).apply {
++            setPadding(Ui.dp(context, Ui.MARGIN_DP), 0, Ui.dp(context, 14f), 0)
++            addView(Ui.vertical(context).apply {
++                addView(Ui.text(context, "BookedOS ${h.name}", 18f, 700).apply { maxLines = 2 })
++                addView(Ui.text(context, "${h.result}, ${h.date}", 16f).apply { maxLines = 2 }, Ui.matchWrap().apply { topMargin = Ui.dp(context, 6f) })
++            }, Ui.weighted())
++            if (h.notes != null) {
++                addView(Ui.text(context, "What's new", 16f, 500).apply { setPadding(Ui.dp(context, 12f), 0, Ui.dp(context, 6f), 0) })
++                addView(chevron(context))
++                rowBackground(this, "What's new in BookedOS ${h.name}") { onNotes(h) }
++            }
++        }, Ui.fill())
+         addView(Ui.hairline(context))
+     }
+ 
+-    private companion object { const val ROW_DP = 150f }
++    private companion object { const val ROW_DP = 92f }
+ }
+ 
+-/** One release's notes, from History: its name and date above the notes, paged. */
++/** What the What's new page shows. */
++data class Notes(val name: String, val line: String, val text: String)
++
++/** One release's notes: the offered one's (its size under the name) or a past one's (its date), paged. */
+ class NotesPage(ctx: Context) : LinearLayout(ctx) {
+     private val name = Ui.text(ctx, "", 24f, 700).apply { isAccessibilityHeading = true }
+     private val date = Ui.text(ctx, "", 16f)
+@@ -171,10 +167,10 @@
+         notes.setPadding(m, 0, m, Ui.dp(ctx, 12f))
+     }
+ 
+-    fun bind(h: HistoryLine) {
+-        name.put("BookedOS ${h.name}")
+-        date.put("${h.result}, ${h.date}")
+-        notes.setText(h.notes ?: "")
++    fun bind(n: Notes) {
++        name.put(n.name)
++        date.put(n.line)
++        notes.setText(n.text)
+         gravity = Gravity.TOP
+     }
+ }
+diff -ruN a/app/src/main/java/com/bookedos/updater/ProgressBar.kt b/app/src/main/java/com/bookedos/updater/ProgressBar.kt
+--- a/app/src/main/java/com/bookedos/updater/ProgressBar.kt	1969-12-31 17:00:00
++++ b/app/src/main/java/com/bookedos/updater/ProgressBar.kt	2027-01-02 08:18:44
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.view.View
++import com.bookedos.ui.Palette
++import com.bookedos.ui.Ui
++
++/** How far a download or install is: an outlined bar that fills with ink, in steps, never moving by itself. */
++class ProgressBar(ctx: Context) : View(ctx) {
++    var percent = 0
++        set(v) { if (field != v) { field = v; contentDescription = "$v%"; invalidate() } }
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INK }
++
++    override fun onDraw(c: Canvas) {
++        val s = Ui.dpf(context, 2f)
++        paint.style = Paint.Style.STROKE; paint.strokeWidth = s
++        c.drawRoundRect(s / 2, s / 2, width - s / 2, height - s / 2, s * 2, s * 2, paint)
++        paint.style = Paint.Style.FILL
++        if (percent > 0) c.drawRect(2 * s, 2 * s, 2 * s + (width - 4 * s) * percent.coerceAtMost(100) / 100f, height - 2 * s, paint)
++    }
++}
+diff -ruN a/app/src/main/java/com/bookedos/updater/Updates.kt b/app/src/main/java/com/bookedos/updater/Updates.kt
+--- a/app/src/main/java/com/bookedos/updater/Updates.kt	2027-01-01 22:32:01
++++ b/app/src/main/java/com/bookedos/updater/Updates.kt	2027-01-02 08:18:44
+@@ -95,21 +95,13 @@
+ 
+     private fun floors(status: Map<String, Any?>?): Floors = Floors.of(map(status, "floors"))
+ 
+-    /** The feed the person picked (Stable or Beta), one of the image's; the default until they pick. */
+-    fun feed(channel: Channel?): String? = channel?.pick(prefs.getString("feed", null))
++    /** The one update list. There is nothing to pick (2027-01-02): a Beta picked before then no longer counts. */
++    fun feed(channel: Channel?): String? = channel?.defaultFeed
+ 
+-    /** Picks another of the channel's feeds. What the old one offered is dropped; the next check asks the new one. */
+-    fun selectFeed(name: String) {
+-        val channel = channel() ?: return
+-        if (name !in channel.feeds || name == feed(channel)) return
+-        prefs.edit().putString("feed", name).putLong("checked_at", 0).apply()
+-        for (f in listOf("keys.json", "feed.json", "payload", "payload.part")) File(downloads, f).delete()
+-    }
+-
+     /** Asks the picked feed. The key list and feed are kept for the engine. Returns the release to offer, or null. */
+     fun check(): Release? {
+         val status = status()
+-        val channel = channel(status) ?: throw Fetch.Failed("No update channel is set on this device")
++        val channel = channel(status) ?: throw Fetch.Failed("Updates are not set up on this device")
+         val version = version(status) ?: throw Fetch.Failed("This device has no version file")
+         val found = UpdateCheck(channel, roots(channel), bakedKeys(channel)).run(version, hasSpare(status), feed(channel)!!, floors(status))
+         downloads.mkdirs()
+@@ -156,7 +148,7 @@
+ 
+     fun download(release: Release, progress: (Long) -> Unit) {
+         val status = status()
+-        val channel = channel(status) ?: throw Fetch.Failed("No update channel is set on this device")
++        val channel = channel(status) ?: throw Fetch.Failed("Updates are not set up on this device")
+         val version = version(status) ?: throw Fetch.Failed("This device has no version file")
+         downloads.mkdirs()
+         Fetch.fileKeptGoing(channel.payloadUrl(version, release), File(downloads, "payload"), release.size, release.sha256, progress)
+diff -ruN a/app/src/main/java/com/bookedos/updater/Work.kt b/app/src/main/java/com/bookedos/updater/Work.kt
+--- a/app/src/main/java/com/bookedos/updater/Work.kt	2027-01-01 22:32:01
++++ b/app/src/main/java/com/bookedos/updater/Work.kt	2027-01-02 08:18:44
+@@ -118,13 +118,6 @@
+         }.start()
+     }
+ 
+-    /** Stable or Beta, picked on the page. Not while a check, download or install is under way. */
+-    fun selectFeed(name: String) {
+-        if (phase != Phase.IDLE || marker != null) return
+-        updates.selectFeed(name)
+-        offered = null; message = null; changed()
+-    }
+-
+     fun restart() {
+         if (marker != null) return
+         val pending = updates.status()?.get("pending") as? Map<*, *>
+diff -ruN a/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt b/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt
+--- a/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt	2027-01-01 22:32:01
++++ b/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt	2027-01-02 08:18:44
+@@ -121,6 +121,9 @@
+     }
+ 
+     private fun boot(engine: Engine) {
++        // the status on disk is from before the restart ("restart to finish") and the check below takes a while: say
++        // "confirming" first, so nothing shows the old word meanwhile (core Engine.status, 2027-01-02)
++        publish(engine)
+         val result = engine.boot({ healthy() }, hold = File(DEV, "hold-ok").exists())
+         log("boot: ${result.after}, state ${engine.status()["state"]}, version ${engine.version()?.name}, last ${engine.history().lastOrNull()?.let { "${it["result"]} ${it["name"]}" }}")
+         // an install a restart cut off is answered here, and its last percent goes: its request file is long gone
+@@ -399,7 +402,7 @@
+     }
+ 
+     /**
+-     * The image's channel (channel.json: the Stable and Beta feeds). The development override (dev/channel.json, which
++     * The image's channel (channel.json: the one update list). The development override (dev/channel.json, which
+      * only root can write: any address, a test root key) comes first, but only while the persistent rooted debugging
+      * setting is on (DevSwitch), whether or not adbd runs as root at that moment; with it off the override is ignored.
+      */
+diff -ruN a/app/src/test/java/com/bookedos/updater/PageStateTest.kt b/app/src/test/java/com/bookedos/updater/PageStateTest.kt
+--- a/app/src/test/java/com/bookedos/updater/PageStateTest.kt	2027-01-01 22:32:01
++++ b/app/src/test/java/com/bookedos/updater/PageStateTest.kt	2027-01-02 08:18:44
+@@ -35,63 +35,78 @@
+ 
+     @Test fun neverCheckedStillOffersTheCheck() {
+         val s = PageState.of(input(checkedAt = 0))
+-        assertEquals("Not checked yet", s.heading)
++        assertEquals("Check for updates", s.heading)
+         assertEquals(MainAction.CHECK, s.action)
++        assertEquals("Check now", s.actionLabel)
+     }
+ 
+-    @Test fun upToDate() {
+-        val s = PageState.of(input(checkedAt = 1_763_200_000_000))
+-        assertEquals("Your device is up to date", s.heading)
+-        assertTrue(s.lines.single().startsWith("Last checked "))
++    @Test fun upToDateNamesTheVersionAndWhenItLooked() {
++        val at = 1_763_200_000_000
++        val s = PageState.of(input(checkedAt = at).copy(now = at + 1000))
++        assertEquals("You're up to date", s.heading)
++        assertEquals("Version 0.0.2", s.lines[0])
++        assertTrue(s.lines[1], s.lines[1].startsWith("Checked today at "))
++        assertTrue(PageState.of(input(checkedAt = at).copy(now = at + 5L * 86_400_000)).lines[1].startsWith("Checked Nov 1"))
+         assertEquals(MainAction.CHECK, s.action)
++        assertTrue("nothing to do, so nothing filled", !s.actionFilled)
+     }
+ 
+-    @Test fun availableShowsNotesAndInstall() {
++    @Test fun availableIsOneMessageAndOneButton() {
+         val s = PageState.of(input(offered = "0.0.3", notes = "- One\n- Two"))
+-        assertEquals("BookedOS 0.0.3 is available", s.heading)
+-        assertEquals("128.0 MB. A restart finishes it.", s.lines.single())
++        assertEquals("Update available", s.heading)
++        assertEquals(listOf("Version 0.0.3, 128 MB", "You'll need to restart."), s.lines)
+         assertEquals("• One\n• Two", s.notes)
+-        assertNull(s.summary)
++        assertEquals("BookedOS 0.0.3", s.notesName)
+         assertEquals(MainAction.INSTALL, s.action)
++        assertTrue(s.actionFilled)
++        assertNull(s.progress)
+     }
+ 
+     @Test fun downloadingRoundsDownToTens() {
+         val s = PageState.of(input(offered = "0.0.3", phase = Phase.DOWNLOADING, percent = 47))
+         assertEquals("Downloading 40%", s.heading)
++        assertEquals(40, s.progress)
+         assertNull(s.action)
++        assertNull("no notes while it works", s.notes)
+     }
+ 
+     @Test fun installingSaysHowFarItIsAndTheTimeLeft() {
+         val s = PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 47).copy(minutesLeft = 12))
+         assertEquals("Installing 45%", s.heading)
+-        assertEquals(listOf("BookedOS 0.0.3", "About 12 minutes left. Keep the device on."), s.lines)
++        assertEquals(45, s.progress)
++        assertEquals("About 12 minutes left.", s.lines[0])
++        assertEquals("You can keep reading or turn the screen off.", s.lines[1])
+         assertNull(s.action)
+-        // the engine has given a percent but cannot tell the time yet, or has said nothing (an older engine)
+-        assertEquals("This can take a few minutes. Keep the device on.", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 5)).lines.last())
+-        assertEquals("Installing BookedOS 0.0.3", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING)).heading)
+-        assertEquals("About 1 minute left.", PageState.of(input(offered = "0.0.3", phase = Phase.DOWNLOADING, percent = 80).copy(minutesLeft = 1)).lines.last())
++        // before the engine can tell the time, the size says which kind of wait it is
++        fun wait(size: Long) = PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING).copy(offeredSize = size)).lines[0]
++        assertEquals("This can take a few minutes.", wait(17_298_218))
++        assertEquals("This can take up to 45 minutes.", wait(859_146_094))
++        assertEquals("Installing", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING)).heading)
++        assertEquals("About 1 minute left.", PageState.of(input(offered = "0.0.3", phase = Phase.DOWNLOADING, percent = 80).copy(minutesLeft = 1)).lines[0])
+     }
+ 
+-    @Test fun installingAfterTheProcessCameBackUsesTheMarkersName() {
++    @Test fun installingAfterTheProcessCameBack() {
+         val s = PageState.of(input(phase = Phase.INSTALLING, workingOn = "0.0.3"))
+-        assertEquals("Installing BookedOS 0.0.3", s.heading)
++        assertEquals("Installing", s.heading)
++        assertEquals("This can take a while.", s.lines[0])
+         assertNull(s.action)
+     }
+ 
+     @Test fun readyToRestart() {
+         val s = PageState.of(input(status = mapOf("state" to "restart", "pending" to mapOf("name" to "0.0.3", "notes" to "- New")), offered = "0.0.3"))
+         assertEquals("Restart to finish", s.heading)
++        assertEquals(listOf("Version 0.0.3 is ready."), s.lines)
+         assertEquals(MainAction.RESTART, s.action)
+-        assertEquals("• New", s.notes)
+     }
+ 
+     @Test fun rolledBackComesFirstAndAsksForOk() {
+         val st = mapOf("state" to "restart", "pending" to mapOf("name" to "0.0.3"), "rolled_back" to mapOf("name" to "0.0.3", "reason" to "not well"))
+         val s = PageState.of(input(status = st, phase = Phase.CHECKING))
+-        assertEquals("The update was undone", s.heading)
++        assertEquals("Update undone", s.heading)
++        assertEquals(listOf("Your device is fine.", "Version 0.0.2 is still installed."), s.lines)
+         assertEquals(MainAction.ACK, s.action)
+         val i = PageState.of(input(status = mapOf("rolled_back" to mapOf("name" to "0.0.3", "reason" to "interrupted"))))
+-        assertEquals("The update was interrupted", i.heading)
++        assertEquals("Update interrupted", i.heading)
+     }
+ 
+     @Test fun anUndoneUpdateSaysWhatTheStartWasMissing() {
+@@ -99,8 +114,8 @@
+         assertEquals("What it found: epdbridge is restarting.", PageState.of(input(status = st)).lines.last())
+         // a start that never got as far as the check (the early guard undid it) has no words of its own
+         val early = mapOf("rolled_back" to mapOf("name" to "1.1.10", "reason" to "starts"), "unwell" to mapOf("why" to "epdbridge is restarting"))
+-        assertEquals(1, PageState.of(input(status = early)).lines.size)
+-        assertEquals(1, PageState.of(input(status = mapOf("rolled_back" to mapOf("name" to "1.1.10", "reason" to "health")))).lines.size)
++        assertEquals(2, PageState.of(input(status = early)).lines.size)
++        assertEquals(2, PageState.of(input(status = mapOf("rolled_back" to mapOf("name" to "1.1.10", "reason" to "health")))).lines.size)
+     }
+ 
+     @Test fun confirmingHasNoAction() {
+@@ -109,10 +124,10 @@
+         assertNull(s.action)
+     }
+ 
+-    @Test fun noNotesShowsTheLastUpdate() {
++    @Test fun pastUpdatesAreNewestFirst() {
+         val s = PageState.of(input(status = mapOf("state" to "idle", "history" to history), checkedAt = 1))
+-        assertEquals("Last update: BookedOS 0.0.2\nInstalled, Nov 15, 2026", s.summary)
+         assertEquals(listOf("0.0.2", "0.0.1"), s.history.map { it.name })
++        assertEquals(listOf("Installed", "Interrupted"), s.history.map { it.result })
+         assertEquals("• Faster pages", s.history[0].notes)
+         assertNull(s.history[1].notes)
+     }
+@@ -122,10 +137,28 @@
+         assertEquals("Date unavailable", s.history[0].date)
+     }
+ 
+-    @Test fun errorStaysWithTheOffer() {
+-        val s = PageState.of(input(offered = "0.0.3", message = "Charge to 30% or plug in, then install."))
+-        assertEquals("Charge to 30% or plug in, then install.", s.error)
+-        assertEquals(MainAction.INSTALL, s.action)
++    @Test fun anErrorIsTheMessageAndTheButtonTriesAgain() {
++        val low = PageState.of(input(offered = "0.0.3", message = "Charge to 30% or plug in, then install."))
++        assertEquals("Charge your device", low.heading)
++        assertEquals(listOf("Charge to 30% or plug in, then install."), low.lines)
++        assertEquals(MainAction.INSTALL, low.action)
++        assertEquals("Download and install", low.actionLabel)
++        // a check that failed never says "up to date"
++        val off = PageState.of(input(checkedAt = 1, message = "The update server could not be reached"))
++        assertEquals("No connection", off.heading)
++        assertEquals(MainAction.CHECK, off.action)
++        assertEquals("Try again", off.actionLabel)
++        val other = PageState.of(input(offered = "0.0.3", message = "The downloaded update does not match the update list"))
++        assertEquals("That did not work", other.heading)
++        assertEquals(listOf("The downloaded update does not match the update list."), other.lines)
++        assertEquals(MainAction.INSTALL, other.action)
++    }
++
++    @Test fun anErrorNeverHidesAStateOfTheEngine() {
++        val s = PageState.of(input(status = mapOf("state" to "restart", "pending" to mapOf("name" to "0.0.3")), message = "The update service did not answer"))
++        assertEquals("Restart to finish", s.heading)
++        assertEquals("The update service did not answer.", s.lines.last())
++        assertEquals(MainAction.RESTART, s.action)
+     }
+ 
+     @Test fun testChannelOnlyWhenGiven() {
+diff -ruN a/app/src/test/java/com/bookedos/updater/ScreensTest.kt b/app/src/test/java/com/bookedos/updater/ScreensTest.kt
+--- a/app/src/test/java/com/bookedos/updater/ScreensTest.kt	2027-01-01 22:32:01
++++ b/app/src/test/java/com/bookedos/updater/ScreensTest.kt	2027-01-02 08:18:44
+@@ -48,7 +48,7 @@
+ 
+     private val installedNow = mapOf("schema" to 2L, "name" to "0.0.2", "build" to 2026111501L, "base" to "a17-20261115-0738", "device" to "Go7",
+         "device_id" to "go7", "variant" to "lineage", "channel_family" to "go7-lineage")
+-    private val live = Channel("https://ota.bookedos.dev/v2", listOf("go7-lineage-stable", "go7-lineage-beta"), "go7-lineage-stable").map()
++    private val live = Channel("https://ota.bookedos.dev/v2", listOf("go7-lineage-stable"), "go7-lineage-stable").map()
+     private val test = Channel("http://127.0.0.1:8765/v2", listOf("go7-lineage-test"), "go7-lineage-test", dev = true, key = "PEM").map()
+     private val history = listOf(
+         mapOf("name" to "0.0.1", "at" to "2026-11-14T10:00:00Z", "result" to "interrupted"),
+@@ -96,7 +96,11 @@
+         assertEquals("$name has colour pixels", 0, coloured)
+         val d = a.resources.displayMetrics.density
+         val screen = Rect(0, 0, root.width, root.height)
++        var filled = 0
+         for (v in views(root).filter { it.isShown }) {
++            if (v.isClickable && v.isSelected) filled++
++            val said = ((v as? TextView)?.text ?: "").toString() + (v.contentDescription ?: "")
++            assertTrue("$name says '$said'", !Regex("stable|beta|patch", RegexOption.IGNORE_CASE).containsMatchIn(said))
+             val r = Rect(); v.getGlobalVisibleRect(r)
+             if (v.isClickable) {
+                 assertTrue("$name: '${v.contentDescription}' is ${v.height / d} dp high", v.height >= (48 * d).toInt() - 1)
+@@ -108,8 +112,11 @@
+                 assertTrue("$name: text taller than its view: '${v.text.take(40)}'", l.height <= v.height - v.paddingTop - v.paddingBottom + 2)
+             }
+         }
++        assertTrue("$name has $filled filled buttons", filled <= 1)
+     }
+ 
++    private fun tap(a: MainActivity, what: String) { views(a.window.decorView).first { it.contentDescription == what && it.isShown }.performClick(); idle() }
++
+     private fun all(prefix: String) {
+         status(channel = null); var c = start(); shoot(c.get(), "$prefix-01-no-channel"); c.pause().stop().destroy()
+         status(); checked(0); c = start(); shoot(c.get(), "$prefix-02-not-checked"); c.pause().stop().destroy()
+@@ -117,41 +124,41 @@
+         Work.setForTest(Phase.CHECKING); shoot(c.get(), "$prefix-04-checking")
+         Work.setForTest(Phase.IDLE, offered = shortNotes); shoot(c.get(), "$prefix-05-available")
+         Work.setForTest(Phase.IDLE, offered = release); shoot(c.get(), "$prefix-06-available-long-notes")
+-        val notes = c.get().main.notes
++        tap(c.get(), "What's new"); shoot(c.get(), "$prefix-07-whats-new")
++        val notes = c.get().notesPage.notes
+         assertTrue("long notes page", notes.pageCount > 1)
+         assertEquals("every character is on some page", notes.allText().toString(), (0 until notes.pageCount).joinToString("") { notes.pageText(it) })
+-        notes.turn(1); shoot(c.get(), "$prefix-07-available-notes-page-2")
++        notes.turn(1); shoot(c.get(), "$prefix-07b-whats-new-page-2")
++        tap(c.get(), "Back to System update"); assertEquals(MainActivity.Page.MAIN, c.get().page)
+         Work.setForTest(Phase.DOWNLOADING, percent = 40, offered = release); shoot(c.get(), "$prefix-08-downloading")
+         Work.setForTest(Phase.INSTALLING, offered = release); shoot(c.get(), "$prefix-09-installing")
+         Work.setForTest(Phase.INSTALLING, percent = 45, minutesLeft = 12, offered = release); shoot(c.get(), "$prefix-09b-installing-45")
+-        Work.setForTest(Phase.IDLE, offered = shortNotes, message = "Charge to 30% or plug in, then install."); shoot(c.get(), "$prefix-10-error")
++        Work.setForTest(Phase.IDLE, offered = shortNotes, message = "Charge to 30% or plug in, then install."); shoot(c.get(), "$prefix-10-error-charge")
++        Work.setForTest(Phase.IDLE, message = "The update server could not be reached"); shoot(c.get(), "$prefix-10b-error-connection")
++        Work.setForTest(Phase.IDLE, offered = shortNotes, message = "The downloaded update does not match the update list"); shoot(c.get(), "$prefix-10c-error-other")
+         c.pause().stop().destroy()
+         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L, "notes" to shortNotes.notes)); c = start()
+         assertEquals("an old error goes when the engine's state moves on", null, c.get().state().error)
+         shoot(c.get(), "$prefix-11-ready")
+         Work.setForTest(Phase.RESTARTING); shoot(c.get(), "$prefix-12-restarting"); c.pause().stop().destroy()
+-        status("state" to "confirming", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L)); c = start(); shoot(c.get(), "$prefix-13-confirming"); c.pause().stop().destroy()
++        Work.resetForTest()                                              // the restart set by hand above
++        status("state" to "confirming", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L)); c = start(); assertEquals("Finishing the update", c.get().state().heading); shoot(c.get(), "$prefix-13-confirming"); c.pause().stop().destroy()
+         status("rolled_back" to mapOf("name" to "0.0.3", "reason" to "not well", "build" to 2026111601L), "history" to history); c = start(); shoot(c.get(), "$prefix-14-rolled-back"); c.pause().stop().destroy()
+         status("rolled_back" to mapOf("name" to "0.0.3", "reason" to "interrupted"), "history" to history); c = start(); shoot(c.get(), "$prefix-15-interrupted"); c.pause().stop().destroy()
+         status("history" to history, channel = test); checked(1_763_300_000_000); c = start(); shoot(c.get(), "$prefix-16-test-channel")
+-        views(c.get().window.decorView).first { it.contentDescription == "History" && it.isShown }.performClick(); idle()
++        tap(c.get(), "Past updates")
+         shoot(c.get(), "$prefix-17-history")
+-        views(c.get().window.decorView).first { it.contentDescription == "Release notes" && it.isShown }.performClick(); idle()
++        tap(c.get(), "What's new in BookedOS 0.0.2")
+         shoot(c.get(), "$prefix-18-release-notes")
+         c.pause().stop().destroy()
+         status(); checked(1); c = start()
+-        views(c.get().window.decorView).first { it.contentDescription == "History" && it.isShown }.performClick(); shoot(c.get(), "$prefix-19-history-empty")
++        tap(c.get(), "Past updates"); shoot(c.get(), "$prefix-19-history-empty")
+         c.pause().stop().destroy()
+-        // Stable or Beta: a tap on Beta picks it, Beta is then the chosen (filled) one, and the old check is dropped
+-        Work.resetForTest()                                              // the screens above left a phase set by hand
+-        status(); checked(1_763_300_000_000); c = start()
+-        assertEquals(listOf("Stable", "Beta"), c.get().state().feeds.map { it.label })
+-        assertTrue(c.get().state().feeds.first().selected)
+-        views(c.get().window.decorView).first { it.contentDescription == "Beta" && it.isShown }.performClick(); idle()
+-        assertEquals("go7-lineage-beta", c.get().state().feeds.single { it.selected }.name)
+-        assertEquals("Not checked yet", c.get().state().heading)
+-        shoot(c.get(), "$prefix-21-beta")
+-        c.pause().stop().destroy()
++        // one kind of update (2027-01-02): a Beta picked before counts for nothing, and no screen names one
++        Work.resetForTest()
++        ctx.createDeviceProtectedStorageContext().getSharedPreferences("updates", Context.MODE_PRIVATE).edit().putString("feed", "go7-lineage-beta").commit()
++        val u = Updates(ctx)
++        assertEquals("go7-lineage-stable", u.feed(u.channel(u.status())))
+         ctx.createDeviceProtectedStorageContext().getSharedPreferences("updates", Context.MODE_PRIVATE).edit().remove("feed").commit()
+     }
+ 
+@@ -165,10 +172,10 @@
+         val c = start(); val a = c.get()
+         val requests = File(files, "requests")
+         requests.listFiles()?.forEach { it.delete() }
+-        views(a.window.decorView).first { it.contentDescription == "History" && it.isShown }.performClick(); idle()
+-        views(a.window.decorView).first { it.contentDescription == "Release notes" && it.isShown }.performClick(); idle()
++        tap(a, "Past updates")
++        tap(a, "What's new in BookedOS 0.0.2")
+         assertEquals(MainActivity.Page.NOTES, a.page)
+-        views(a.window.decorView).first { it.contentDescription == "Back to Update history" && it.isShown }.performClick(); idle()
++        tap(a, "Back to Past updates")
+         assertEquals(MainActivity.Page.HISTORY, a.page)
+         a.navigateBack(); idle()
+         assertEquals(MainActivity.Page.MAIN, a.page)
+@@ -183,17 +190,17 @@
+         status(); checked(1)
+         Pending.write(File(files, "pending.json"), Marker("x1", Marker.INSTALL, System.currentTimeMillis(), "0.0.3"))
+         val c = start(); val a = c.get()
+-        assertEquals("Installing BookedOS 0.0.3", a.state().heading)
++        assertEquals("Installing", a.state().heading)
+         assertEquals(null, a.state().action)
+         shoot(a, "dark-20-installing-after-restart-of-app")
+         // the engine says how far it is; another request's numbers are not this install's
+         File(files, "progress.json").writeText("""{"id":"other","percent":80,"minutes_left":1}""")
+         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+-        assertEquals("Installing BookedOS 0.0.3", a.state().heading)
++        assertEquals("Installing", a.state().heading)
+         File(files, "progress.json").writeText("""{"id":"x1","percent":32,"minutes_left":17}""")
+         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+         assertEquals("Installing 30%", a.state().heading)
+-        assertEquals("About 17 minutes left. Keep the device on.", a.state().lines.last())
++        assertEquals("About 17 minutes left.", a.state().lines.first())
+         File(files, "progress.json").delete()
+         // the engine finishes: state restart, and the daily job's answer named in handled
+         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "notes" to "- New"), "handled" to "daily")
+diff -ruN a/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt b/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt
+--- a/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt	2027-01-01 22:32:01
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt	2027-01-02 08:18:44
+@@ -111,7 +111,7 @@
+     fun install(keysSrc: Source, feedSrc: Source, payloadSrc: Source) = install(keysSrc, feedSrc) { payloadSrc }
+ 
+     private fun verify(keysSrc: Source, feedSrc: Source, was: Version): Verified {
+-        val ch = channel ?: throw Refused("No update channel is set on this device")
++        val ch = channel ?: throw Refused("Updates are not set up on this device")
+         if (roots.isEmpty()) throw Refused("No update key is on this device")
+         val keys = bounded(keysSrc, Envelope.MAX, "key list")
+         val feed = bounded(feedSrc, Envelope.MAX, "update list")
+diff -ruN a/core/src/main/kotlin/com/bookedos/updater/core/Fetch.kt b/core/src/main/kotlin/com/bookedos/updater/core/Fetch.kt
+--- a/core/src/main/kotlin/com/bookedos/updater/core/Fetch.kt	2026-12-25 22:03:29
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Fetch.kt	2027-01-02 08:18:44
+@@ -156,7 +156,7 @@
+     fun run(version: Version, hasSpare: Boolean, feed: String, floors: Floors): Found {
+         if (roots.isEmpty()) throw Fetch.Failed("No update key is on this device")
+         if (!version.v2) throw Fetch.Failed("This device's version file has no update identity")
+-        if (feed !in channel.feeds) throw Fetch.Failed("The update list is for another channel")
++        if (feed !in channel.feeds) throw Fetch.Failed("The update list is not the one for this device")
+         val keys = Fetch.bytes(channel.keysUrl(), Envelope.MAX.toInt())
+         val feedBytes = Fetch.bytes(channel.feedUrl(version, feed), Envelope.MAX.toInt())
+         val v = try { Trust.check(keys, feedBytes, roots, version, channel, floors, nowMs(), feed, bakedKeys) }
+diff -ruN a/core/src/main/kotlin/com/bookedos/updater/core/Identity.kt b/core/src/main/kotlin/com/bookedos/updater/core/Identity.kt
+--- a/core/src/main/kotlin/com/bookedos/updater/core/Identity.kt	2026-12-25 22:03:29
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Identity.kt	2027-01-02 08:18:44
+@@ -55,9 +55,8 @@
+ 
+ /**
+  * Where this device gets its updates. The image bakes [url] (https://ota.bookedos.dev/v2), the feeds it may follow
+- * (Stable and Beta, [feeds]) and the one used until the person picks another ([defaultFeed]); System updates offers a
+- * choice between those baked feeds only. [dev] marks the development override (any address, a test root [key]),
+- * which only root can write and the engine honours only while rooted debugging is on (DevSwitch).
++ * ([feeds]) and the one it does ([defaultFeed]). Since 2027-01-02 the image bakes one, and nobody is asked to pick.
++ * [dev] marks the development override (any address, a test root [key]), which only root can write and the engine honours only while rooted debugging is on (DevSwitch).
+  *
+  * Layout: <url>/keys.json, <url>/<device_id>/<variant>/<feed>.json, payloads relative to the feed's folder.
+  */
+diff -ruN a/core/src/main/kotlin/com/bookedos/updater/core/Progress.kt b/core/src/main/kotlin/com/bookedos/updater/core/Progress.kt
+--- a/core/src/main/kotlin/com/bookedos/updater/core/Progress.kt	2027-01-01 22:32:01
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Progress.kt	2027-01-02 10:16:27
+@@ -5,7 +5,7 @@
+ import java.io.InputStream
+ 
+ /**
+- * How far a whole-system install is, for the page (owner, 2026-12-27: "no status at all, time remaining"). Checking the
++ * How far a whole-system install is, for the page (2026-12-27). Checking the
+  * download is the first 2%, unpacking it into the spare the next 94%, reading it back the last 4%: on a Go 7 the
+  * unpacking is nearly all of the time. It is measured in packed bytes, since the image's empty blocks unpack at once.
+  */
+diff -ruN a/core/src/main/kotlin/com/bookedos/updater/core/Trust.kt b/core/src/main/kotlin/com/bookedos/updater/core/Trust.kt
+--- a/core/src/main/kotlin/com/bookedos/updater/core/Trust.kt	2026-12-25 22:03:29
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Trust.kt	2027-01-02 08:18:44
+@@ -125,7 +125,7 @@
+         floors: Floors, nowMs: Long, expectedFeed: String? = null, baked: ByteArray? = null,
+     ): Verified {
+         if (!identity.v2) throw Untrusted("This device's version file has no update identity")
+-        if (!channel.fits(identity)) throw Untrusted("The update channel does not belong to this device")
++        if (!channel.fits(identity)) throw Untrusted("The update address is not for this device")
+         if (roots.isEmpty()) throw Untrusted("No update key is on this device")
+         val rootVerifier = Verifier(roots)
+         val clock = clockSet(nowMs, identity.build)
+@@ -144,7 +144,7 @@
+         val signer = try { doc.feedVerifier().open(e) } catch (_: SecurityException) { throw Untrusted("The update list is not signed by a key this device trusts") }
+         val feed = try { Feed.parse(e.signed) } catch (_: JsonException) { throw Untrusted("The update list cannot be read") }
+         if (feed.deviceId != identity.deviceId || feed.variant != identity.variant) throw Untrusted("The update list is for another device")
+-        if (feed.feed !in channel.feeds || (expectedFeed != null && feed.feed != expectedFeed)) throw Untrusted("The update list is for another channel")
++        if (feed.feed !in channel.feeds || (expectedFeed != null && feed.feed != expectedFeed)) throw Untrusted("The update list is not the one for this device")
+         val scope = Floors.scope(identity, feed.feed, channel.dev)
+         if (feed.serial < floors.feed(scope)) throw Untrusted("The update list is older than the last one this device accepted")
+         if (clock && nowMs >= feed.expiresMs) throw Untrusted("The update list has expired")
+diff -ruN a/core/src/test/kotlin/com/bookedos/updater/core/EngineTest.kt b/core/src/test/kotlin/com/bookedos/updater/core/EngineTest.kt
+--- a/core/src/test/kotlin/com/bookedos/updater/core/EngineTest.kt	2026-12-25 22:03:29
++++ b/core/src/test/kotlin/com/bookedos/updater/core/EngineTest.kt	2027-01-02 08:18:44
+@@ -191,8 +191,8 @@
+         fun version(v: Version) = { d: Device -> T.write(d.root, Version.PATH, Kit.versionText(v)); d.engine() }
+         assertTrue(refused("root") { it.engine(r = listOf(Kit.pair().public)) }.contains("not signed"))
+         assertTrue(refused("noroot") { it.engine(r = emptyList()) }.contains("No update key"))
+-        assertTrue(refused("nochannel") { it.engine(ch = null) }.contains("No update channel"))
+-        assertTrue(refused("channel") { it.engine(ch = Kit.CHANNEL.copy(feeds = listOf(Kit.BETA), defaultFeed = Kit.BETA)) }.contains("another channel"))
++        assertTrue(refused("nochannel") { it.engine(ch = null) }.contains("not set up"))
++        assertTrue(refused("channel") { it.engine(ch = Kit.CHANNEL.copy(feeds = listOf(Kit.BETA), defaultFeed = Kit.BETA)) }.contains("not the one for this device"))
+         assertTrue(refused("feed") { it.feed.writeText(it.feed.readText().replace("\"sig\": \"", "\"sig\": \"AAAA")); it.engine() }.let { m -> m.contains("not signed") || m.contains("cannot be read") })
+         assertTrue(refused("keys-as-feed") { it.feed.writeBytes(it.keys.readBytes()); it.engine() }.contains("not signed"))
+         assertTrue(refused("bundle") { it.bundle.writeBytes(it.bundle.readBytes().also { b -> b[b.size / 2] = (b[b.size / 2] + 1).toByte() }); it.engine() }.contains("does not match"))
+@@ -201,7 +201,7 @@
+         assertTrue(refused("room") { it.engine(free = 1000) }.contains("room"))
+         assertTrue(refused("base", version(identity.copy(base = "another-image"))).contains("up to date"))
+         assertTrue(refused("newer", version(identity.copy(name = "1.1.0", build = 2026120101))).contains("up to date"))
+-        assertTrue(refused("variant", version(identity.copy(variant = "google", channelFamily = "go7-google"))).let { it.contains("does not belong") || it.contains("another device") })
++        assertTrue(refused("variant", version(identity.copy(variant = "google", channelFamily = "go7-google"))).let { it.contains("is not for this device") || it.contains("another device") })
+         assertTrue(refused("v1") { T.write(it.root, Version.PATH, "{\"name\":\"1.0.0\",\"build\":2026111802,\"base\":\"lineage-1.0.1\",\"device\":\"Go7\"}"); it.engine() }.contains("no update identity"))
+         assertTrue(refused("noversion") { File(it.root, Version.PATH.substring(1)).delete(); it.engine() }.contains("version file"))
+         assertTrue(refused("replay") { File(it.state, "state.json").apply { parentFile.mkdirs() }.writeText("{\"schema\":2,\"keys\":1,\"feeds\":{\"go7/lineage/go7-lineage-stable\":7}}"); it.engine() }.contains("older"))
+diff -ruN a/core/src/test/kotlin/com/bookedos/updater/core/TrustTest.kt b/core/src/test/kotlin/com/bookedos/updater/core/TrustTest.kt
+--- a/core/src/test/kotlin/com/bookedos/updater/core/TrustTest.kt	2026-12-25 22:03:29
++++ b/core/src/test/kotlin/com/bookedos/updater/core/TrustTest.kt	2027-01-02 08:18:44
+@@ -50,13 +50,13 @@
+     @Test
+     fun aWrongFeedVariantOrChannelIsRefused() {
+         val beta = Kit.envelope(Kit.feed(Kit.BETA, 1, listOf(p1)), k.rel1)
+-        refused("another channel") { check(k.first, beta, expected = Kit.STABLE) }                      // asked for Stable, got Beta
+-        refused("another channel") { check(k.first, Kit.envelope(Kit.feed("go7-lineage-nightly", 1, listOf(p1)), k.rel1)) }
++        refused("not the one for this device") { check(k.first, beta, expected = Kit.STABLE) }                      // asked for Stable, got Beta
++        refused("not the one for this device") { check(k.first, Kit.envelope(Kit.feed("go7-lineage-nightly", 1, listOf(p1)), k.rel1)) }
+         // a correctly signed feed for the other Go 7 variant
+         refused("another device") { check(k.first, Kit.envelope(Kit.feed(Kit.STABLE, 1, listOf(p1), variant = "google"), k.rel1)) }
+         refused("another device") { check(k.first, Kit.envelope(Kit.feed(Kit.STABLE, 1, listOf(p1), deviceId = "palma"), k.rel1)) }
+         refused("no update identity") { check(k.first, beta, v = id.copy(deviceId = null)) }
+-        refused("does not belong") { check(k.first, beta, v = id.copy(channelFamily = "go7-google")) }
++        refused("is not for this device") { check(k.first, beta, v = id.copy(channelFamily = "go7-google")) }
+     }
+ 
+     @Test
+diff -ruN a/core/src/test/resources/release-fixture/channel.json b/core/src/test/resources/release-fixture/channel.json
+--- a/core/src/test/resources/release-fixture/channel.json	2026-12-25 22:03:29
++++ b/core/src/test/resources/release-fixture/channel.json	2027-01-02 08:18:44
+@@ -2,8 +2,7 @@
+  "schema": 2,
+  "url": "https://ota.bookedos.dev/v2",
+  "feeds": [
+-  "go7-lineage-stable",
+-  "go7-lineage-beta"
++  "go7-lineage-stable"
+  ],
+  "default": "go7-lineage-stable"
+ }

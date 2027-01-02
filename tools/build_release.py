@@ -127,7 +127,7 @@ def clean(img):
     for p in ("/system/product/etc/security/adb_keys", "/waveform/eink_waveform.wbf"):
         if "Inode:" in subprocess.run([DEBUGFS, "-R", f"stat {p}", img], capture_output=True, text=True).stdout:
             bad.append(f"{p} is in it")
-    feeds = ["palma1-lineage-stable", "palma1-lineage-beta"]
+    feeds = ["palma1-lineage-stable"]      # one list for everybody since 1.0.7
     try:
         ch = json.loads(cat(img, "/system/etc/bookedos/channel.json"))
         if ch.get("feeds") != feeds or ch.get("default") != feeds[0]:
