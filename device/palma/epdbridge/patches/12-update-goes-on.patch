@@ -1,0 +1,34 @@
+--- a/epdbridge.c
++++ b/epdbridge.c
+@@ -789,6 +789,15 @@
+ static int sleep_hold_after(int rang, int bouncing, int kept);
+ static double sleep_clock(void) { return cfg_sleep_alarm ? boot_now() : now(); }
+ static int shell_int(const char *cmd) { char b[32] = {0}; FILE *f = popen(cmd, "r"); if (!f) return 0; if (!fgets(b, sizeof b, f)) b[0] = 0; pclose(f); return atoi(b); }
++/* An update is being downloaded or installed (2027-01-01): deep sleep switches the Wi-Fi off and forces Android's deep idle,
++   which stops a download, and the turn-off could shut the device down in the middle of an install. System update says so with
++   a wake lock named bookedos-update: the kernel's own while the engine installs, Android's while the app downloads. Both end
++   by themselves if their owner dies. */
++static int update_busy(void) {
++    char b[1024] = {0}; int fd = open("/sys/power/wake_lock", O_RDONLY | O_CLOEXEC);
++    if (fd >= 0) { ssize_t n = read(fd, b, sizeof b - 1); close(fd); if (n > 0 && strstr(b, "bookedos-update")) return 1; }
++    return shell_int("/system/bin/dumpsys power 2>/dev/null | /system/bin/grep -c \"PARTIAL_WAKE_LOCK.*'bookedos-update'\"") > 0;   /* the locks held now */
++}
+ static int on_charger(void) { return shell_int("/system/bin/dumpsys battery 2>/dev/null | /system/bin/grep -cE 'powered: true'") > 0; }
+ /* the chip kept awake from an alarm until the poller has acted on it */
+ static void sleep_hold(int on) {
+@@ -899,6 +908,7 @@
+     int gen = __atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE);   /* a wake from here on moves it (see deep_gen) */
+     /* on a charger (as Android sees it, so a test can say "unplugged" while the cable stays in): nothing to save; ask again after the same wait */
+     if (on_charger()) { if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) { deep_off_at = t; sleep_alarm_arm(); } return; }
++    if (update_busy()) { if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) { deep_off_at = t; sleep_alarm_arm(); } fprintf(stderr, "epdbridge: extreme sleep: an update is being downloaded or installed, waiting again\n"); return; }
+     if (cfg_sleep_fast && !fast_audio_hold) {
+         /* sleep_fast: only once the sleep screen is on the panel and the sleep is a plain one (no bounce, turn-off or wake under way): else the wait starts again */
+         if (!sleep_screen_up()) { if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) { deep_off_at = t; sleep_alarm_arm(); } return; }
+@@ -942,6 +952,7 @@
+     if (!rang || alarm_fd < 0 || !screen_off) return;
+     if (!off_due(t, off_since, cfg_off_after_min, sleep_purpose_now() >= 2)) return;
+     if (on_charger()) { off_since = t; sleep_alarm_arm(); fprintf(stderr, "epdbridge: turning off: on a charger, asking again after %d min\n", cfg_off_after_min); return; }
++    if (update_busy()) { if (screen_off) { off_since = t; sleep_alarm_arm(); } fprintf(stderr, "epdbridge: turning off: an update is being downloaded or installed, asking again after %d min\n", cfg_off_after_min); return; }
+     fprintf(stderr, "epdbridge: turning off: asleep %d min; waking the display for the powering-down page\n", cfg_off_after_min);
+     off_since = 0; off_wake_tries = 0; off_bounce_at = now(); off_bounce = 1;
+     system("/system/bin/input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 &");

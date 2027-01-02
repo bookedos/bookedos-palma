@@ -88,6 +88,14 @@ def edit_system_prop(t):
     return edit_once("persist.traced.enable=1\n", "persist.traced.enable=0\n")(t)
 
 
+def edit_times(old, new, n):
+    def f(t):
+        if t.count(old) != n:
+            sys.exit("%r occurs %d times, not %d" % (old, t.count(old), n))
+        return t.replace(old, new)
+    return f
+
+
 def edit_once(old, new):
     def f(t):
         if t.count(old) != 1:
@@ -96,19 +104,16 @@ def edit_once(old, new):
     return f
 
 
-# Go 7-only storage writers, out of the image the Palma installs (the same set make-dsu-guest.py takes out of a test
-# guest): the updater (its boot guard rewrites the super LP table with dd for the GO 7 layout; SystemSwap writes Go 7
-# slots), the early guard and engine, bootdump (up to 0.9 GB into /metadata per boot) and the charger hooks (Go 7
-# pictures, /metadata/bootdump). A Palma updater is a later, separate piece of work.
-REMOVE = ["/system/etc/init/bookedos-updater.rc", "/system/etc/init/bootdump.rc",
-          "/system/bin/bookedos-bootguard.sh", "/system/bin/bookedos-earlyguard", "/system/bin/bookedos-engine.sh",
+# Another model's storage writers, out of the image the Palma installs: bootdump (up to 0.9 GB into /metadata per boot) and the
+# charger hooks (its pictures, /metadata/bootdump). The updater stays since 2027-01-01: this storage has no room for a second
+# system, so only small updates are ever taken (changed files, the old ones kept until the device has started well), and the
+# boot guard's saved partition table, which only a whole system needs, is never written here.
+REMOVE = ["/system/etc/init/bootdump.rc",
           "/system/bin/booxcharger.sh", "/system/bin/bootdump.sh",
-          "/system/etc/bookedos/channel.json",    # 2026-12-26: it named another model's update feed; the Palma has no updater yet
           # 2026-12-26: another panel's e-ink table, its maker's property. The Palma never uses it: its display controller holds
           # its own table, and a full boot log has none of the lines the kernel prints when it asks for this file.
           "/waveform/eink_waveform.wbf"]
-REMOVE_DIRS = ["/system/priv-app/BookedUpdater",
-               "/system/product/app/ApertureLensLauncher"]   # 2026-12-27: a stub under Google Camera's name that opens Aperture, which is off
+REMOVE_DIRS = ["/system/product/app/ApertureLensLauncher"]   # 2026-12-27: a stub under Google Camera's name that opens Aperture, which is off
 # Kept off at every boot (booxtheme.sh's list). The shared list names Google's packages, which this base does not have, so
 # all of these were on (found by review 2026-12-27). cellbroadcastservice stays: it runs as the network stack's own user.
 KEEP_OFF = ["org.codeaurora.snapcam", "org.lineageos.aperture",
@@ -118,11 +123,10 @@ KEEP_OFF = ["org.codeaurora.snapcam", "org.lineageos.aperture",
             "com.android.healthconnect.controller", "com.android.health.connect.backuprestore",
             "com.stevesoltys.seedvault", "org.calyxos.backup.contacts",                        # Android's backup service is not on this device
             "com.android.devicediagnostics", "com.android.apps.tag"]
-INITRC_GO7 = ["/metadata/bookedos/", "bookedos-earlycheck", "bookedos-earlywatch", "# BookedOS: the boot guard first",
-              "# binary: nothing that loads through", "# Breadcrumbs written by init itself"]
 # writers that may remain: AOSP's own (as make-dsu-guest.py)
 ALLOWED = {"init/lpdumpd.rc", "init/prefetch.rc", "init/aconfigd.rc", "init/gsid.rc", "init/hw/init.rc",
-           "bin/backuptool_ab.sh"}
+           "bin/backuptool_ab.sh",
+           "bin/bookedos-bootguard.sh", "init/bookedos-updater.rc"}        # the updater's count of starts in /metadata/bookedos
 
 
 def free_blocks(img):
@@ -164,8 +168,19 @@ def drop_lines(needles, expect):
     return f
 
 
+# What small updates start from (tools/make_update.py): the name every image carries as its base, and the release it began with.
+# A device takes an update only when its own base is the same. Another one, and everybody installs with the cable again: only when
+# an update could no longer carry the difference (a new Android).
+UPDATE_BASE = ("palma1-1.0.6", "1.0.6")
+
+
 EDITS = [
-    ("/system/etc/init/hw/init.rc", drop_lines(INITRC_GO7, 9)),
+    # 2027-01-01: the Palma's own update lists, and the updater at work while the device is idle
+    ("/system/etc/bookedos/channel.json", lambda t: edit_times("go7-lineage", "palma1-lineage", 3)(t)),
+    ("/system/etc/sysconfig/bookedupdater.xml", edit_once("</config>", """    <!-- An update the person started goes on with the screen off: in Doze the app would lose the network and its wake
+         lock. It runs nothing else but the daily check, and that is a job Doze still holds back. -->
+    <allow-in-power-save package="com.bookedos.updater"/>
+</config>""")),
     ("/system/etc/init/booxboot.rc", drop_lines(["booxcharger.sh", "property:ro.bootmode=charger", "on charger"], 5)),
     # 2026-11-20: epdbridge starts at boot again (its Palma profile exists; /system/etc/epdbridge.device says palma1)
     # the Palma is a reading device, not a phone: "tablet" lets the Go 7's device-wording overlays apply (the walk found
@@ -176,9 +191,9 @@ EDITS = [
     # kept off at every boot by booxtheme.sh's list, so the drawer shows the working cameras only. 2026-12-02 (asked for:
     # no Aperture): LineageOS's Aperture is kept in the image as a fallback but off too, so the drawer has one Camera.
     ("/system/etc/booxos/disabled.txt", lambda t: t + ("" if t.endswith("\n") else "\n") + "".join(f"package {p}\n" for p in KEEP_OFF)),
-    # 2026-12-26: the image says what it is (the shared recipe writes its own model); a Palma updater reads this later
+    # 2026-12-26: the image says what it is (the shared recipe writes its own model); the updater reads this
     ("/system/etc/bookedos/version.json", lambda t: edit_once('"device": "Go7"', '"device": "Palma"')(edit_once('"device_id": "go7"', '"device_id": "palma1"')(
-        edit_once('"channel_family": "go7-lineage"', '"channel_family": "palma1-lineage"')(t)))),
+        edit_once('"channel_family": "go7-lineage"', '"channel_family": "palma1-lineage"')(re.sub(r'"base": "a17-[0-9-]+"', f'"base": "{UPDATE_BASE[0]}"', t))))),
     # 2026-12-26: the Palma's own display defaults: our scrolling with the 1-bit dither flag and the Regal finish are another
     # panel's. 2026-12-27: every app starts in our Auto; Boox's Regal, HD and Speed are choices beside it
     ("/system/etc/booxos/epd.conf.default", lambda t: re.sub(r"# 2026-12-02, the 4\.3\.1 kernel, chosen by eye.*?scroll_finish_cap=0\n", "", edit_once("live=-1\n", "live=0\n")(
@@ -388,6 +403,11 @@ def main():
     r = subprocess.run([E2FSCK, "-f", "-n", out], capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit("e2fsck: " + r.stdout[-500:])
+    # a journal (2027-01-01): an update changes files in place, and a power cut in the middle must not damage the file system
+    r = subprocess.run([E2FSCK.replace("e2fsck", "tune2fs"), "-J", "size=16", out], capture_output=True, text=True)
+    if r.returncode or "has_journal" not in subprocess.run([E2FSCK.replace("e2fsck", "dumpe2fs"), "-h", out], capture_output=True, text=True).stdout:
+        sys.exit("no journal: " + r.stdout[-300:] + r.stderr[-300:])
+    print("[ok]  the system keeps a 16 MiB journal")
     wiped = wipe_free(out)
     if subprocess.run([E2FSCK, "-f", "-n", out], capture_output=True).returncode != 0:
         sys.exit("e2fsck after the free space was wiped")

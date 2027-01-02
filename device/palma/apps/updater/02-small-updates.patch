@@ -1,0 +1,26 @@
+diff -ru a/app/src/main/java/com/bookedos/updater/PageState.kt b/app/src/main/java/com/bookedos/updater/PageState.kt
+--- a/app/src/main/java/com/bookedos/updater/PageState.kt	2027-01-01 16:01:43
++++ b/app/src/main/java/com/bookedos/updater/PageState.kt	2027-01-01 19:39:26
+@@ -120,8 +120,8 @@
+                 i.phase == Phase.INSTALLING -> {
+                     // percent 0: the engine has not said yet
+                     heading = if (i.percent > 0) "Installing ${i.percent / Work.STEP * Work.STEP}%" else working?.let { "Installing BookedOS $it" } ?: "Installing the update"
+-                    lines = if (i.percent > 0) listOfNotNull(working?.let { "BookedOS $it" }, "${i.minutesLeft?.let { Progress.words(it) } ?: "This can take up to 45 minutes."} Keep the device on.")
+-                        else listOf("This can take up to 45 minutes. Keep the device on.")
++                    lines = if (i.percent > 0) listOfNotNull(working?.let { "BookedOS $it" }, "${i.minutesLeft?.let { Progress.words(it) } ?: "This can take a few minutes."} Keep the device on.")
++                        else listOf("This can take a few minutes. Keep the device on.")
+                     notes = if (offered != null) i.offeredNotes else null
+                 }
+                 offered != null -> {
+diff -ru a/app/src/test/java/com/bookedos/updater/PageStateTest.kt b/app/src/test/java/com/bookedos/updater/PageStateTest.kt
+--- a/app/src/test/java/com/bookedos/updater/PageStateTest.kt	2027-01-01 16:01:43
++++ b/app/src/test/java/com/bookedos/updater/PageStateTest.kt	2027-01-01 19:39:26
+@@ -67,7 +67,7 @@
+         assertEquals(listOf("BookedOS 0.0.3", "About 12 minutes left. Keep the device on."), s.lines)
+         assertNull(s.action)
+         // the engine has given a percent but cannot tell the time yet, or has said nothing (an older engine)
+-        assertEquals("This can take up to 45 minutes. Keep the device on.", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 5)).lines.last())
++        assertEquals("This can take a few minutes. Keep the device on.", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 5)).lines.last())
+         assertEquals("Installing BookedOS 0.0.3", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING)).heading)
+         assertEquals("About 1 minute left.", PageState.of(input(offered = "0.0.3", phase = Phase.DOWNLOADING, percent = 80).copy(minutesLeft = 1)).lines.last())
+     }

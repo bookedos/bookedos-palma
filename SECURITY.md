@@ -18,7 +18,8 @@ go into the next one.
 
 ## How it stands today
 
-- **No updates on the device.** BookedOS for the Palma has no updater. A newer version is installed with the computer.
+- **Updates are signed.** From 1.0.6 on, the Palma takes an update only from a signed list, checks every file, and never takes an
+  older version. 1.0.5 and older have no updater: a newer version is installed with the computer.
 - **The bootloader stays unlocked.** BookedOS cannot start on a locked Palma. Anyone who has the device in hand and a
   computer can put other software on it. What is on it stays encrypted with its screen lock.
 - **The installer** writes only an image that matches its own list of SHA-256 hashes, and reads every byte back. The list

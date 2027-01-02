@@ -5,7 +5,7 @@ app.
 
 | Choice | What it is for |
 |---|---|
-| Auto | The default. Scrolls fast; the full grays come back about a second after you lift your finger. |
+| Auto | The default. Draws new screens the way HD does and scrolls fast; the full grays come back about a second after you lift your finger. One full clean, a flash, after about 10 scrolls or app changes. |
 | Regal, HD | Boox's own modes for reading, sent the way Boox's software sends them. |
 | Speed | Boox's mode for motion, and the one for video. The picture stays in the display's own dots, which stand in for grays. |
 | Fast | Like Auto, for everything that moves, not only scrolling. |
@@ -21,6 +21,11 @@ its shading.
 
 It cannot erase a gray picture that is already on the screen. That is why the Camera flashes once when it opens and when you
 move on after holding still: the flash clears the old picture, so it does not stay behind as a ghost.
+
+A full clean always flashes the whole screen, whatever part of it needed one. So Reader uses it only when it opens, when you ask for
+it, and after the number of page turns set in Auto Clean Screen.
+
+Auto, Regal, HD and Speed work the same in the Light and the Dark theme.
 
 ## Contrast
 

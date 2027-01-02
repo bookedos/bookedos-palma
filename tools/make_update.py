@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""
+Make the update that takes every Palma with an updater to a new release: the files that changed, nothing else. Host only,
+nothing is published.
+
+  python3 -I tools/make_update.py NEW [OLD ...] [--to CHANNEL_DIR]      e.g. 1.0.7 1.0.6
+  python3 -I tools/make_update.py --check NEW [OLD ...]                 compare and say what would go in
+
+NEW and OLD are releases in downloads/release (palma1-bookedos-X/system.img). OLD: every release since the one in UPDATE_BASE
+of palma_device_layer.py, that one included (the default): they all carry its name as their base, so one update must fit them
+all. A file goes in when it differs from any of them; a file any of them has and NEW does not is deleted.
+
+An app that differs in its signature only is left out: signing gives other bytes each time, the key is the same, and nothing in
+the app changed. What an update cannot carry stops it: a changed link, a file outside /system, a folder with rights of its own.
+At the end the update is applied to each OLD on paper and must give NEW.
+
+The update itself is written by the shared release tool (build_patch), which applies the device's own rules, into
+CHANNEL_DIR/releases/BUILD/ (default: downloads/updates). Releasing it is that tool's work: approve, record-test, finalize, publish.
+"""
+import glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEBUGFS = "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"
+VERSION = "/system/etc/bookedos/version.json"
+PLAIN = ("0755", 0, 0, "u:object_r:system_file:s0")        # what the updater gives a folder it makes
+
+
+def load(name, path):
+    s = importlib.util.spec_from_file_location(name, path); m = importlib.util.module_from_spec(s); sys.path.insert(0, os.path.dirname(path)); s.loader.exec_module(m)
+    return m
+
+
+signing, layer = load("signing", f"{ROOT}/tools/sign_apps.py"), load("layer", f"{ROOT}/tools/palma_device_layer.py")
+tool = load("bookedos_release", f"{ROOT}/downloads/base-src-5e4e01d/tools/release/bookedos_release.py")
+
+
+def image(version):
+    p = f"{ROOT}/downloads/release/palma1-bookedos-{version}/system.img"
+    if not os.path.exists(p):
+        sys.exit(f"no image of {version}: {p}")
+    return p
+
+
+def dfs(img, cmds):
+    return subprocess.run([DEBUGFS, "-f", "-", img], input="\n".join(cmds) + "\n", capture_output=True, text=True, errors="replace").stdout
+
+
+def tree(img, to):
+    """{path: ("f", sha) | ("l", target) | ("d", "")} of the whole image, its files laid out in [to]."""
+    subprocess.run([DEBUGFS, "-R", f"rdump / {to}", img], capture_output=True)
+    out, todo = {}, []
+    for d, ds, fs in os.walk(to):
+        for n in ds + fs:
+            p = os.path.join(d, n); q = p[len(to):]
+            if os.path.islink(p): out[q] = ("l", os.readlink(p))
+            elif os.path.isdir(p): out[q] = ("d", "")
+            else: todo.append((q, p))
+    def sha(x):
+        with open(x[1], "rb") as f: return x[0], ("f", hashlib.file_digest(f, "sha256").hexdigest())
+    with ThreadPoolExecutor(8) as pool: out.update(pool.map(sha, todo))
+    if len(todo) < 3000: sys.exit(f"only {len(todo)} files came out of {img}")
+    return out
+
+
+def rights(img, paths):
+    """{path: (mode, uid, gid, label)}, asked for in one go."""
+    paths = list(paths); text = dfs(img, [c for p in paths for c in (f"stat {p}", f"ea_get {p} security.selinux")])
+    out = {}
+    for p, part in zip(paths, re.split(r"^debugfs: +stat ", text, flags=re.M)[1:]):
+        m = re.search(r"Mode:\s+(\d+)", part); u = re.search(r"User:\s+(\d+)\s+Group:\s+(\d+)", part); l = re.search(r'security\.selinux[^"\n]*"([^"\\]+)', part.split("ea_get", 1)[1])
+        if not part.startswith(p + "\n") or not (m and u and l): sys.exit(f"cannot read the rights of {p} in {img}")
+        out[p] = ("0" + m[1][-3:] if int(m[1], 8) < 0o1000 else m[1], int(u[1]), int(u[2]), l[1])
+    return out
+
+
+def package(apk):
+    a = sorted(glob.glob(os.path.expanduser("~/Library/Android/sdk/build-tools/*/aapt2")))[-1]
+    return subprocess.run([a, "dump", "packagename", apk], capture_output=True, text=True).stdout.strip()
+
+
+def compare(new, olds, tmp):
+    """What goes in (path -> rights), what is deleted, and the folder with NEW's files."""
+    dirs = {v: f"{tmp}/{i}" for i, v in enumerate([new, *olds])}
+    for d in dirs.values(): os.mkdir(d)
+    with ThreadPoolExecutor(3) as pool: trees = dict(zip(dirs, pool.map(lambda v: tree(image(v), dirs[v]), dirs)))
+    N = trees[new]; put, gone, bad, same_app = set(), set(), [], set()
+    for v in olds:
+        O = trees[v]
+        for p in sorted(set(N) | set(O)):
+            a, b = O.get(p), N.get(p)
+            if a == b or p == "/lost+found": continue
+            if p.endswith(".apk") and a and b and a[0] == b[0] == "f" and signing.OURS.search(p) and signing.inside(dirs[v] + p) == signing.inside(dirs[new] + p):
+                same_app.add(p); continue
+            if not p.startswith("/system/"): bad.append(f"{p} is outside /system")
+            elif "l" in {(a or " ")[0], (b or " ")[0]}: bad.append(f"{p} is a link that changed")
+            elif a and b and a[0] != b[0]: bad.append(f"{p} was a file and is a folder, or the other way round")
+            elif (b or a)[0] == "d": continue                     # made with its first file; an empty one left behind does no harm
+            elif b: put.add(p)
+            else: gone.add(p)
+    # rights: of every file that stays, in each old image against the new one
+    files = [p for p, x in N.items() if x[0] == "f"]; R = rights(image(new), files)
+    for v in olds:
+        both = [p for p in files if trees[v].get(p, " ")[0] == "f"]; r = rights(image(v), both)
+        for p in both:
+            if r[p] != R[p]:
+                if p.startswith("/system/"): put.add(p)
+                else: bad.append(f"{p} has other rights, outside /system")
+    made = {d for p in put for v in olds for d in parents(p) if d not in trees[v]}
+    if made:
+        for d, x in rights(image(new), sorted(made)).items():
+            if x != PLAIN: bad.append(f"the new folder {d} has rights of its own: {x}")
+    for p in put:
+        if not re.fullmatch("0[0-7]{3}", R[p][0]): bad.append(f"{p} has special rights {R[p][0]}")
+    if bad: sys.exit("[!!]  an update cannot carry this: " + "; ".join(bad[:12]))
+    # on paper: each old one with the update applied has NEW's files
+    for v in olds:
+        after = {p: x for p, x in trees[v].items() if x[0] == "f" and p not in gone}; after.update({p: N[p] for p in put})
+        want = {p: x for p, x in N.items() if x[0] == "f"}
+        odd = [p for p in set(after) | set(want) if after.get(p) != want.get(p) and p not in same_app]
+        if odd: sys.exit(f"[!!]  {v} with the update is not {new}: {odd[:5]}")
+    return {p: R[p] for p in put}, sorted(gone - set(N)), dirs[new], sorted(same_app - put)
+
+
+def parents(p):
+    out = []
+    while (p := p.rsplit("/", 1)[0]) != "/system": out.append(p)
+    return out
+
+
+def main(a):
+    check = "--check" in a; a = [x for x in a if x != "--check"]; to = f"{ROOT}/downloads/updates"
+    if "--to" in a: i = a.index("--to"); to = os.path.abspath(a[i + 1]); del a[i:i + 2]
+    if not a: sys.exit(__doc__)
+    new, olds = a[0], a[1:] or [layer.UPDATE_BASE[1]]
+    v = {x: json.loads(dfs(image(x), [f"cat {VERSION}"]).split("\n", 1)[1].rsplit("}", 1)[0] + "}") for x in [new, *olds]}
+    for x in olds:
+        if v[x]["base"] != v[new]["base"] or v[x]["base"] != layer.UPDATE_BASE[0]: sys.exit(f"[!!]  {x} is built on {v[x]['base']}, {new} on {v[new]['base']}, and updates start from {layer.UPDATE_BASE[0]}")
+        if v[x]["build"] >= v[new]["build"]: sys.exit(f"[!!]  {new} (build {v[new]['build']}) is not newer than {x} (build {v[x]['build']})")
+    with tempfile.TemporaryDirectory(prefix="update-", dir=f"{ROOT}/downloads") as tmp:
+        put, gone, src, apps = compare(new, olds, tmp)
+        put.pop(VERSION, None)
+        size = sum(os.path.getsize(src + p) for p in put)
+        print(f"[ok]   {len(put)} files, {size / 1048576:,.1f} MB, {len(gone)} deleted; {len(apps)} apps differ in their signature only and stay")
+        for p in sorted(put, key=lambda p: -os.path.getsize(src + p))[:25]: print(f"       {os.path.getsize(src + p) / 1048576:8.1f} MB  {p}")
+        for p in gone: print("       deleted     ", p)
+        if check: return
+        for p in put:
+            os.makedirs(os.path.dirname(f"{tmp}/up{p}"), exist_ok=True); shutil.copyfile(src + p, f"{tmp}/up{p}")
+        old = {**v[olds[0]], "build": max(v[x]["build"] for x in olds)}      # the tool wants the installed identity: NEW's build must be above all of them
+        os.makedirs(os.path.dirname(f"{tmp}/up{VERSION}"), exist_ok=True); json.dump(old, open(f"{tmp}/up{VERSION}", "w"))
+        code = sorted({package(src + p) for p in put if p.endswith(".apk") and "/overlay/" not in p} - {""})
+        json.dump({"files": {p: dict(zip(("mode", "uid", "gid", "label"), x)) for p, x in put.items()}, "delete": gone, "compile": code}, open(f"{tmp}/spec.json", "w"))
+        rec = tool.build_patch(to, v[new]["build"], new, f"{tmp}/up", f"{tmp}/spec.json", base=layer.UPDATE_BASE[0])
+    print(f"[ok]   {to}/releases/{rec['build']}/{rec['payload_file']}: {rec['bundle']['size'] / 1048576:,.1f} MB, sha256 {rec['bundle']['sha256']}; compiled after the start: {', '.join(code) or 'nothing'}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -73,7 +73,7 @@ Install BookedOS. Installing erases the Palma; the backup is the way back, see [
 
 ## Updates
 
-There is no updater on the Palma yet. [docs/UPDATES.md](docs/UPDATES.md) says how a newer version gets onto it.
+From 1.0.6 on, new versions arrive on the device: Settings > System > System updates. See [docs/UPDATES.md](docs/UPDATES.md).
 
 ## Build from source
 

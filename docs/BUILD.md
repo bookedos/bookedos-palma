@@ -1,7 +1,7 @@
 # Building BookedOS for the Boox Palma
 
-**What you can build from this repository today: the installer, the Camera, and the display engine, E-Ink Settings, Weather
-and Feeds with the shared source. The whole system image cannot be rebuilt from here yet**: "The system image" below lists
+**What you can build from this repository today: the installer, the Camera, and the display engine, E-Ink Settings, Weather,
+Feeds, Reader and System update with the shared source. The whole system image cannot be rebuilt from here yet**: "The system image" below lists
 what is missing.
 
 The build runs on macOS, where it was developed; the scripts name Homebrew's tools by path.
@@ -20,7 +20,7 @@ The display engine, the other apps and the base recipe come from
 
 ```sh
 git clone https://github.com/bookedos/bookedos-go7 downloads/shared
-export BOOKEDOS_BASE=4fce6e94a18436ec4158ef030d29de2ac75c3d23
+export BOOKEDOS_BASE=f871f35e47ffbc081518c927daf0b61b09b098ae
 ```
 
 `BOOKEDOS_BASE` is the exact version the Palma's patches are made for. A different one may not take them.
@@ -38,7 +38,7 @@ Then:
 ```sh
 device/palma/epdbridge/build.sh          # the display engine, from the shared source plus the Palma's patches
 device/palma/epdsettings/build.sh        # E-Ink Settings
-device/palma/apps/build.sh weather       # and feeds, reader
+device/palma/apps/build.sh weather       # and feeds, reader, updater
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk"
 (cd apps/camera && ./gradlew assembleRelease test)
 ```
@@ -54,12 +54,16 @@ How it is made, so the steps can be read and checked:
    release key (`tools/sign_apps.py`), checks the security policy
    against the Palma's, and packs the image folder the installer takes.
 
+An update for a Palma that already runs BookedOS holds only what changed: `tools/make_update.py NEW OLD` compares finished
+images and hands the files to the shared release tool, which packs and signs them. See [UPDATES.md](UPDATES.md).
+
 These steps do not run for you yet. They need, and this repository does not have:
 
 - the LineageOS build, and Boox's own system for the policy check and the partition table: not ours to hand out
 - the base recipe's other inputs: the packed apps and overlays, each pinned to the exact file that was tested, so an app
   you build yourself does not match its pin
 - code the Palma compiled on its own first start, kept so that later first starts are shorter
+- the keys that sign the update lists, which stay private; the image carries the public half
 - the release key the apps are signed with, which stays private: with a key of your own, change `CERT` in that tool, and
   know that Android will not put your build of an app over ours
 - the container for the Android tools (`boox-tools:1`), the tethering builder, and the list of private words the finished

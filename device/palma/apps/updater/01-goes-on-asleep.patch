@@ -1,0 +1,1260 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 4e81dc5..b1c506f 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -15,8 +15,8 @@ android {
+         // Built for BookedOS on the Go 7 and baked into its system image. Nothing older ever runs it.
+         minSdk = 34
+         targetSdk = 36
+-        versionCode = 12
+-        versionName = "1.4.6"
++        versionCode = 16
++        versionName = "1.4.10"
+     }
+ 
+     buildTypes {
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 87d1965..3ec0d7c 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -9,6 +9,16 @@
+     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+ 
++    <!-- A download or install goes on with the screen off or the page left (KeepGoing). -->
++    <uses-permission android:name="android.permission.WAKE_LOCK" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
++
++    <!-- Asked once a day: is Google Play services, and with it Google's own OS updater, on this system (CheckJob). -->
++    <queries>
++        <package android:name="com.google.android.gms" />
++    </queries>
++
+     <!-- No privileged permission is asked for. Everything that needs root is done by the engine (engine/EngineMain),
+          which init runs from this same APK; this process can only leave it a request file and read its status. -->
+     <application
+@@ -48,6 +58,11 @@
+             android:permission="android.permission.BIND_JOB_SERVICE"
+             android:exported="false" />
+ 
++        <service
++            android:name=".KeepGoing"
++            android:foregroundServiceType="dataSync"
++            android:exported="false" />
++
+         <receiver android:name=".BootReceiver" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+diff --git a/app/src/main/java/com/bookedos/updater/Background.kt b/app/src/main/java/com/bookedos/updater/Background.kt
+index f798b58..c01e77a 100644
+--- a/app/src/main/java/com/bookedos/updater/Background.kt
++++ b/app/src/main/java/com/bookedos/updater/Background.kt
+@@ -13,6 +13,8 @@ import android.content.BroadcastReceiver
+ import android.content.ComponentName
+ import android.content.Context
+ import android.content.Intent
++import android.content.pm.ApplicationInfo
++import android.content.pm.PackageManager
+ 
+ /** What the person is told without opening the app: an update is there, an update went in, an update was undone. */
+ object Notices {
+@@ -37,14 +39,14 @@ object Notices {
+ }
+ 
+ /**
+- * The daily check: once a day, on Wi-Fi. One plain GET of the update list; a new release is announced once.
+- * The same job asks the engine for its daily upkeep.
++ * The daily check: once a day, on Wi-Fi, with the battery not low. One plain GET of the update list; a new release is
++ * announced once. On a system with Google Play services the same job asks the engine for its daily upkeep.
+  */
+ class CheckJob : JobService() {
+     override fun onStartJob(params: JobParameters): Boolean {
+         Thread {
+             // the engine's daily upkeep (Google's own OS updater stays off); it does not depend on the check
+-            try { Updates(this).request("daily") } catch (_: Exception) {}
++            if (googleUpdater(this)) try { Updates(this).request("daily") } catch (_: Exception) {}
+             try {
+                 val updates = Updates(this)
+                 val release = updates.check()
+@@ -66,12 +68,23 @@ class CheckJob : JobService() {
+             private const val JOB = 1
+             private const val DAY_MS = 24L * 60 * 60 * 1000
+ 
++            /**
++             * Whether Google's own OS updater can be on this system: it is part of Play services, there only when built in.
++             * microG goes by the same package name but is installed by the person, and carries no such updater. The daily
++             * upkeep starts the engine, a process of its own, so without the updater it is not asked for.
++             */
++            internal fun googleUpdater(context: Context): Boolean = try {
++                context.packageManager.getApplicationInfo("com.google.android.gms", 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
++            } catch (_: PackageManager.NameNotFoundException) { false }
++
+             fun schedule(context: Context) {
+                 val js = context.getSystemService(JobScheduler::class.java) ?: return
+-                if (js.getPendingJob(JOB) != null) return
++                // one kept from before 1.4.7 lacks the battery condition: scheduled again, once
++                if (js.getPendingJob(JOB)?.isRequireBatteryNotLow == true) return
+                 js.schedule(JobInfo.Builder(JOB, ComponentName(context, CheckJob::class.java))
+                     .setPeriodic(DAY_MS)
+                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
++                    .setRequiresBatteryNotLow(true)
+                     .setPersisted(true)
+                     .build())
+             }
+diff --git a/app/src/main/java/com/bookedos/updater/KeepGoing.kt b/app/src/main/java/com/bookedos/updater/KeepGoing.kt
+new file mode 100644
+index 0000000..9c892e8
+--- /dev/null
++++ b/app/src/main/java/com/bookedos/updater/KeepGoing.kt
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater
++
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.app.Service
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ServiceInfo
++import android.os.IBinder
++import android.os.PowerManager
++import android.util.Log
++
++/**
++ * Runs while an update is downloaded or installed, so it goes on with the screen off and with the page left. Until
++ * 2027-01-01 nothing did: ten seconds after the screen went off the display service switched the Wi-Fi off and forced deep
++ * idle, and the download stood still.
++ *
++ * It does no work itself ([Work] does): it keeps the process alive and holds a wake lock. The lock's name is what the
++ * display service looks for before extreme sleep and before turning the device off (epdbridge.c, update_busy), so it is
++ * never changed on one side only. The engine holds a lock of the same name for the install (core Awake.kt).
++ */
++class KeepGoing : Service() {
++    private var lock: PowerManager.WakeLock? = null
++
++    override fun onBind(intent: Intent?): IBinder? = null
++
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        if (lock == null) lock = getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, LOCK)?.apply { setReferenceCounted(false) }
++        lock?.acquire(LONGEST_MS)
++        try { startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) } catch (e: Exception) { Log.w(TAG, "not in the foreground", e) }
++        return START_NOT_STICKY
++    }
++
++    /** The system's own limit for this kind of service (six hours a day). */
++    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
++
++    override fun onDestroy() {
++        lock?.let { if (it.isHeld) it.release() }
++        lock = null
++        super.onDestroy()
++    }
++
++    private fun notification(): Notification {
++        getSystemService(NotificationManager::class.java)?.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel_progress), NotificationManager.IMPORTANCE_LOW))
++        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
++        // no percentage here: every change of it would be a flash of the panel
++        return Notification.Builder(this, CHANNEL)
++            .setSmallIcon(R.drawable.ic_update)
++            .setContentTitle("An update is being installed")
++            .setContentText("The device stays awake until it is done.")
++            .setContentIntent(open)
++            .setOngoing(true)
++            .build()
++    }
++
++    companion object {
++        const val LOCK = "bookedos-update"
++        private const val TAG = "BookedUpdater"
++        private const val CHANNEL = "progress"
++        private const val ID = 2
++        private const val LONGEST_MS = 4L * 60 * 60 * 1000
++        private var on = false
++
++        /** Started and ended with the work; an update never fails because this could not be started. */
++        fun follow(context: Context, busy: Boolean) {
++            if (busy == on) return
++            on = busy
++            val i = Intent(context, KeepGoing::class.java)
++            try { if (busy) context.startService(i) else context.stopService(i) } catch (e: Exception) { Log.w(TAG, "keep going: $busy", e); on = false }
++        }
++
++        internal fun resetForTest() { on = false }
++    }
++}
+diff --git a/app/src/main/java/com/bookedos/updater/MainActivity.kt b/app/src/main/java/com/bookedos/updater/MainActivity.kt
+index 019818f..7764ffa 100644
+--- a/app/src/main/java/com/bookedos/updater/MainActivity.kt
++++ b/app/src/main/java/com/bookedos/updater/MainActivity.kt
+@@ -5,6 +5,7 @@ import android.app.Activity
+ import android.os.Bundle
+ import android.view.KeyEvent
+ import android.view.View
++import android.view.WindowManager
+ import android.widget.FrameLayout
+ import android.window.OnBackInvokedCallback
+ import android.window.OnBackInvokedDispatcher
+@@ -36,6 +37,7 @@ class MainActivity : Activity() {
+     private var notesOf: HistoryLine? = null
+     private var shown = false
+     private var lastHeading: String? = null
++    private var lastLines: List<String>? = null
+     private val listener: () -> Unit = { if (shown) render() }
+     private val back = OnBackInvokedCallback { navigateBack() }
+ 
+@@ -138,7 +140,7 @@ class MainActivity : Activity() {
+             offeredName = offered?.name, offeredSize = offered?.size ?: 0, offeredNotes = offered?.notes,
+             phase = Work.phase, percent = Work.percent, workingOn = Work.workingOn,
+             message = Work.message, checkedAt = updates.checkedAt,
+-            feeds = channel?.feeds ?: emptyList(), feed = updates.feed(channel),
++            feeds = channel?.feeds ?: emptyList(), feed = updates.feed(channel), minutesLeft = Work.minutesLeft,
+         ))
+     }
+ 
+@@ -146,9 +148,13 @@ class MainActivity : Activity() {
+         val s = state()
+         main.bind(s)
+         history.bind(s.history)
+-        // the download's percent changes by itself: ask the daemon for that line's box (no flash, no full refresh)
+-        if (Work.phase == Phase.DOWNLOADING && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading) }
+-        lastHeading = s.heading
++        // the percent and the time left change by themselves: ask the daemon for those lines' boxes (no flash, no full refresh)
++        val busy = Work.busy
++        // the screen stays on while the page shows an update going in; the power button and the cover still turn it off
++        if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
++        if (busy && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading) }
++        if (busy && lastLines != null && lastLines != s.lines) main.lines.post { region.region(main.lines) }
++        lastHeading = s.heading; lastLines = s.lines
+         if ((updates.status()?.get("state") as? String) == "confirming") Work.askAgainLater { shown }
+     }
+ 
+diff --git a/app/src/main/java/com/bookedos/updater/PageState.kt b/app/src/main/java/com/bookedos/updater/PageState.kt
+index 4a6da88..733d308 100644
+--- a/app/src/main/java/com/bookedos/updater/PageState.kt
++++ b/app/src/main/java/com/bookedos/updater/PageState.kt
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ package com.bookedos.updater
+ 
++import com.bookedos.updater.core.Progress
+ import java.text.DateFormat
+ import java.time.Instant
+ import java.util.Date
+@@ -60,6 +61,8 @@ data class PageState(
+             /** The channel's feeds and the one picked. */
+             val feeds: List<String> = emptyList(),
+             val feed: String? = null,
++            /** Minutes left of the download or install, once that can be said. */
++            val minutesLeft: Int? = null,
+         )
+ 
+         fun of(i: Input): PageState {
+@@ -111,12 +114,14 @@ data class PageState(
+                 }
+                 i.phase == Phase.DOWNLOADING && offered != null -> {
+                     heading = "Downloading ${i.percent / 10 * 10}%"
+-                    lines = listOf("BookedOS $offered, ${size(i.offeredSize)}")
++                    lines = listOfNotNull("BookedOS $offered, ${size(i.offeredSize)}", i.minutesLeft?.let { Progress.words(it) })
+                     notes = i.offeredNotes
+                 }
+                 i.phase == Phase.INSTALLING -> {
+-                    heading = working?.let { "Installing BookedOS $it" } ?: "Installing the update"
+-                    lines = listOf("This can take up to 45 minutes. Keep the device on.")
++                    // percent 0: the engine has not said yet
++                    heading = if (i.percent > 0) "Installing ${i.percent / Work.STEP * Work.STEP}%" else working?.let { "Installing BookedOS $it" } ?: "Installing the update"
++                    lines = if (i.percent > 0) listOfNotNull(working?.let { "BookedOS $it" }, "${i.minutesLeft?.let { Progress.words(it) } ?: "This can take up to 45 minutes."} Keep the device on.")
++                        else listOf("This can take up to 45 minutes. Keep the device on.")
+                     notes = if (offered != null) i.offeredNotes else null
+                 }
+                 offered != null -> {
+diff --git a/app/src/main/java/com/bookedos/updater/Pages.kt b/app/src/main/java/com/bookedos/updater/Pages.kt
+index 981b812..432c77a 100644
+--- a/app/src/main/java/com/bookedos/updater/Pages.kt
++++ b/app/src/main/java/com/bookedos/updater/Pages.kt
+@@ -33,7 +33,7 @@ class MainPage(ctx: Context, private val onAction: (MainAction) -> Unit, private
+     private val installed = Ui.text(ctx, "", 18f, 700)
+     private val build = Ui.digits(ctx, "", 16f)
+     val heading: TextView = Ui.text(ctx, "", 28f, 700).apply { isAccessibilityHeading = true; maxLines = 3 }
+-    private val lines = Ui.text(ctx, "", Ui.BODY_SP).apply { setLineSpacing(0f, 1.25f) }
++    val lines: TextView = Ui.text(ctx, "", Ui.BODY_SP).apply { setLineSpacing(0f, 1.25f) }
+     private val error = Ui.text(ctx, "", Ui.BODY_SP, 500).apply {
+         setPadding(Ui.dp(ctx, 14f), Ui.dp(ctx, 12f), Ui.dp(ctx, 14f), Ui.dp(ctx, 12f))
+         background = Ui.rounded(ctx, Palette.PAPER, Palette.INK, 10f, 2f)
+diff --git a/app/src/main/java/com/bookedos/updater/Updates.kt b/app/src/main/java/com/bookedos/updater/Updates.kt
+index 8555069..ee162c9 100644
+--- a/app/src/main/java/com/bookedos/updater/Updates.kt
++++ b/app/src/main/java/com/bookedos/updater/Updates.kt
+@@ -63,6 +63,13 @@ class Updates(context: Context) {
+     /** pending.json: the install or restart in flight (Pending). */
+     val pendingFile: File get() = File(files, "pending.json")
+ 
++    /** What the engine says of the install asked for as [id]: the percent, and the minutes left when it can tell. */
++    @Suppress("UNCHECKED_CAST")
++    fun progress(id: String): Pair<Int, Int?>? = try {
++        val m = Json.parse(File(files, "progress.json").readText()) as Map<String, Any?>
++        if (m["id"] != id) null else (m["percent"] as Long).toInt().coerceIn(0, 99) to (m["minutes_left"] as? Long)?.toInt()
++    } catch (_: Exception) { null }
++
+     @Suppress("UNCHECKED_CAST")
+     private fun map(status: Map<String, Any?>?, key: String): Map<String, Any?>? = status?.get(key) as? Map<String, Any?>
+ 
+diff --git a/app/src/main/java/com/bookedos/updater/Work.kt b/app/src/main/java/com/bookedos/updater/Work.kt
+index 9948dc8..e46eadc 100644
+--- a/app/src/main/java/com/bookedos/updater/Work.kt
++++ b/app/src/main/java/com/bookedos/updater/Work.kt
+@@ -18,11 +18,15 @@ import com.bookedos.updater.core.Release
+  */
+ object Work {
+     private const val TAG = "BookedUpdater"
++    const val STEP = 5
+     private val main = Handler(Looper.getMainLooper())
+ 
+     private lateinit var updates: Updates
++    private var app: Context? = null
+     var phase = Phase.IDLE; private set
+     var percent = 0; private set
++    /** Minutes left of the download or install, once that can be said. */
++    var minutesLeft: Int? = null; private set
+     var message: String? = null; private set
+     var offered: Release? = null; private set
+     private var marker: Marker? = null
+@@ -32,6 +36,7 @@ object Work {
+     fun init(context: Context): Updates {
+         if (!::updates.isInitialized) {
+             updates = Updates(context)
++            app = context.applicationContext
+             offered = updates.offered()
+             marker = Pending.read(updates.pendingFile)
+         }
+@@ -40,7 +45,10 @@ object Work {
+ 
+     fun listen(l: () -> Unit) { listeners += l }
+     fun unlisten(l: () -> Unit) { listeners -= l }
+-    private fun changed() { for (l in listeners.toList()) l() }
++    private fun changed() { app?.let { KeepGoing.follow(it, busy) }; for (l in listeners.toList()) l() }
++
++    /** An update is on its way in: the device stays awake and the page stays lit until this is over. */
++    val busy: Boolean get() = phase == Phase.DOWNLOADING || phase == Phase.INSTALLING
+ 
+     private var lastSeen: String? = null
+ 
+@@ -88,14 +96,19 @@ object Work {
+         if (phase != Phase.IDLE || marker != null) return
+         // the power rule is asked at the tap, never kept from an earlier look
+         if (!updates.enoughPower()) { message = "Charge to 30% or plug in, then install."; changed(); return }
+-        phase = Phase.DOWNLOADING; percent = 0; message = null; changed()
++        phase = Phase.DOWNLOADING; percent = 0; minutesLeft = null; message = null; changed()
+         Thread {
+             var problem: String? = null
+             try {
++                var from = -1L; var since = 0L                 // a download carried on starts part way: the pace is this run's
+                 updates.download(release) { have ->
++                    // or starts over, when the server sends the whole file again
++                    if (from < 0 || have < from) { from = have; since = SystemClock.elapsedRealtime() }
+                     val p = (have * 100 / maxOf(1L, release.size)).toInt().coerceIn(0, 100)
++                    val ms = SystemClock.elapsedRealtime() - since
++                    val left = if (ms < 5_000 || have <= from) null else (((release.size - have) * ms / (have - from) + 59_999) / 60_000).toInt()
+                     // a step of ten: every repaint of the panel costs a flash
+-                    main.post { if (phase == Phase.DOWNLOADING && p / 10 != percent / 10) { percent = p; changed() } }
++                    main.post { if (phase == Phase.DOWNLOADING && p / 10 != percent / 10) { percent = p; minutesLeft = left; changed() } }
+                 }
+             } catch (e: Exception) { Log.w(TAG, "download failed", e); problem = e.message ?: "The download did not work" }
+             main.post {
+@@ -137,7 +150,7 @@ object Work {
+         }
+         marker = m
+         phase = if (action == Marker.INSTALL) Phase.INSTALLING else Phase.RESTARTING
+-        message = null; changed(); poll()
++        percent = 0; minutesLeft = null; message = null; changed(); poll()
+     }
+ 
+     /** Reads the status every half second while a marker is out; no requests of our own meanwhile. */
+@@ -149,7 +162,14 @@ object Work {
+                 val m = marker
+                 if (m == null) { polling = false; return }
+                 when (val o = Pending.reconcile(m, updates.status(), System.currentTimeMillis())) {
+-                    Outcome.Keep -> { main.postDelayed(this, 500); return }
++                    Outcome.Keep -> {
++                        // a step of five: every repaint of the panel costs a flash
++                        val p = if (m.action == Marker.INSTALL) updates.progress(m.id) else null
++                        if (p != null && (p.first / STEP != percent / STEP || (minutesLeft == null && p.second != null))) {
++                            percent = p.first; minutesLeft = p.second; changed()
++                        }
++                        main.postDelayed(this, 500); return
++                    }
+                     is Outcome.Done -> { if (o.error != null) message = o.error }
+                     is Outcome.Expired -> message = o.message
+                 }
+@@ -194,14 +214,14 @@ object Work {
+     /** For the tests: start from nothing. */
+     internal fun resetForTest() {
+         main.removeCallbacksAndMessages(null)
+-        phase = Phase.IDLE; percent = 0; message = null; offered = null; marker = null; polling = false; later = false; lastSeen = null; listeners.clear()
++        phase = Phase.IDLE; percent = 0; minutesLeft = null; message = null; offered = null; marker = null; polling = false; later = false; lastSeen = null; listeners.clear()
+     }
+ 
+     /** For the screenshot tests: put the page in a phase without network or engine. */
+-    internal fun setForTest(phase: Phase, percent: Int = 0, message: String? = null, offered: Release? = null) {
+-        this.phase = phase; this.percent = percent; this.message = message; this.offered = offered
++    internal fun setForTest(phase: Phase, percent: Int = 0, message: String? = null, offered: Release? = null, minutesLeft: Int? = null) {
++        this.phase = phase; this.percent = percent; this.minutesLeft = minutesLeft; this.message = message; this.offered = offered
+         changed()
+     }
+ 
+-    internal fun initForTest(u: Updates) { updates = u; offered = null; marker = Pending.read(u.pendingFile) }
++    internal fun initForTest(u: Updates, context: Context? = null) { updates = u; app = context; offered = null; marker = Pending.read(u.pendingFile) }
+ }
+diff --git a/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt b/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt
+index 562f051..11aa9ae 100644
+--- a/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt
++++ b/app/src/main/java/com/bookedos/updater/engine/EngineMain.kt
+@@ -4,6 +4,7 @@ package com.bookedos.updater.engine
+ import android.os.ParcelFileDescriptor
+ import android.system.Os
+ import android.system.OsConstants
++import com.bookedos.updater.core.Awake
+ import com.bookedos.updater.core.Channel
+ import com.bookedos.updater.core.DevSwitch
+ import com.bookedos.updater.core.DirFsOps
+@@ -12,7 +13,9 @@ import com.bookedos.updater.core.Health
+ import com.bookedos.updater.core.InstallCheck
+ import com.bookedos.updater.core.Json
+ import com.bookedos.updater.core.MetaSetter
++import com.bookedos.updater.core.Progress
+ import com.bookedos.updater.core.Refused
++import com.bookedos.updater.core.Running
+ import com.bookedos.updater.core.ScriptGuard
+ import com.bookedos.updater.core.Staging
+ import com.bookedos.updater.core.SystemSwap
+@@ -107,6 +110,7 @@ object EngineMain {
+             // the image's own first key list; never under the development override, which has its own root
+             bakedKeys = if (channel?.dev == true) null else try { File("$ETC/keys.json").readBytes() } catch (_: Exception) { null },
+             dataFree = { STATE.usableSpace },
++            progress = { tellProgress(it) },
+         )
+         when (command) {
+             "boot" -> boot(engine)
+@@ -119,9 +123,13 @@ object EngineMain {
+     private fun boot(engine: Engine) {
+         val result = engine.boot({ healthy() }, hold = File(DEV, "hold-ok").exists())
+         log("boot: ${result.after}, state ${engine.status()["state"]}, version ${engine.version()?.name}, last ${engine.history().lastOrNull()?.let { "${it["result"]} ${it["name"]}" }}")
+-        if (result.after == Engine.After.RESTART) { publish(engine); restart(); return }
++        // an install a restart cut off is answered here, and its last percent goes: its request file is long gone
++        val cut = running.cutOff()
++        val cutWords = if (cut != null) "The installation was interrupted before it finished. Try again." else null
++        if (cut != null) { log("install $cut was interrupted"); dropProgress() }
++        if (result.after == Engine.After.RESTART) { publish(engine, cut, cutWords); restart(); return }
+         answerInstallCheck(engine)
+-        publish(engine)
++        publish(engine, cut, cutWords)
+         // tell the app, so it can say what happened without being opened
+         exec("/system/bin/cmd", "activity", "broadcast", "--user", "0", "-n", "$PKG/.EngineReceiver", "-a", "$PKG.ENGINE_STATUS")
+         for (p in result.compile) log("compile $p: " + execFor(COMPILE_MS, "/system/bin/cmd", "package", "compile", "-m", "speed", "-f", p).second.lines().lastOrNull())
+@@ -143,7 +151,7 @@ object EngineMain {
+                 if (done != null) { keepInstallCode(done.code, done.healthy); return }
+                 val build = engine.version()?.build?.toString() ?: ""
+                 val suffix = exec("/system/bin/getprop", "ro.boot.slot_suffix").second
+-                val well = healthy()
++                val well = healthy(firstStart = true)
+                 val block = InstallCheck.answer(c, build, suffix, if (well) 1 else Health.code(unwell ?: ""))
+                 d.seek(InstallCheck.CHALLENGE_AT + InstallCheck.ANSWER_OFFSET); d.write(block); d.fd.sync()
+                 val back = ByteArray(InstallCheck.REGION)
+@@ -200,6 +208,8 @@ object EngineMain {
+                 val id = (request?.get("id") as? String)?.takeIf { ID.matches(it) } ?: continue
+                 val action = request["action"] as? String
+                 var error: String? = null
++                installing = id; installingSince = System.nanoTime()
++                if (action == "install" || action == "install-staged") running.start(id)
+                 when (action) {
+                     "observe" -> error = try {
+                         val updates = appDir("files", "updates") ?: throw Refused("The update list is missing")
+@@ -211,7 +221,7 @@ object EngineMain {
+                     }
+                     "install" -> error = try {
+                         val updates = appDir("files", "updates") ?: throw Refused("The downloaded update is missing")
+-                        updates.use { engine.install(source(it, "keys.json"), source(it, "feed.json"), source(it, "payload")) }
++                        Awake().during { updates.use { engine.install(source(it, "keys.json"), source(it, "feed.json"), source(it, "payload")) } }
+                         null
+                     } catch (e: Refused) { e.message } catch (t: Throwable) {
+                         log("install failed: " + android.util.Log.getStackTraceString(t))
+@@ -222,7 +232,7 @@ object EngineMain {
+                         val dir = stagingDir(sid) ?: throw Refused("Nothing is staged for this update")
+                         var done = false
+                         dir.use { d ->
+-                            engine.install(source(d, Staging.KEYS), source(d, Staging.FEED)) { r -> Staging.payload(r, { name -> source(d, name) }) }
++                            Awake().during { engine.install(source(d, Staging.KEYS), source(d, Staging.FEED)) { r -> Staging.payload(r, { name -> source(d, name) }) } }
+                             done = true
+                             clearStaging(d)
+                         }
+@@ -241,6 +251,8 @@ object EngineMain {
+                 // the action is the app's text: only a known word goes into the log
+                 log("request ${action?.takeIf { it in ACTIONS } ?: "unknown"}: ${error ?: "ok"}")
+                 publish(engine, id, error)
++                installing = null
++                running.end(); dropProgress()
+             }
+         } finally {
+             requests.close()
+@@ -248,18 +260,43 @@ object EngineMain {
+         if (restart) restart()
+     }
+ 
++    private const val PROGRESS = "progress.json"
++    /** The request being handled, named in progress.json so the page never shows another install's numbers. */
++    private var installing: String? = null
++    private var installingSince = 0L
++
++    /** The same, in the engine's own folder, so the next start knows of an install that was cut off. */
++    private val running = Running(File(STATE, "installing"))
++    private fun dropProgress() { appDir("files")?.use { try { Os.remove(path(it) + "/$PROGRESS") } catch (_: Exception) {} } }
++
++    /** How far the install is, for the page: its request, the percent, and the minutes left once that can be said. */
++    private fun tellProgress(percent: Int) {
++        val id = installing ?: return
++        try {
++            val left = Progress.minutesLeft(percent, (System.nanoTime() - installingSince) / 1_000_000)
++            putForApp(PROGRESS, Json.write(linkedMapOf("id" to id, "percent" to percent.toLong(), "minutes_left" to left?.toLong())).toByteArray(), sync = false)
++        } catch (e: Exception) { log("progress: ${e.message}") }
++    }
++
++    private fun publish(engine: Engine, handled: String? = null, error: String? = null) {
++        val status = LinkedHashMap(engine.status(handled, error))
++        installCheck()?.let { status["install_check"] = it }
++        unwellNote()?.let { status["unwell"] = it }
++        putForApp("status.json", Json.write(status).toByteArray())
++    }
++
+     /**
+-     * Writes the status where the app reads it, as the app's own file. The file is made new in the app's folder
++     * Writes a file where the app reads it, as the app's own file. The file is made new in the app's folder
+      * (O_EXCL: a link or anything else already under that name makes the open fail, it is never followed), given its
+      * owner and label through the open file, and renamed into place. It cannot be made in the engine's own folder and
+      * moved over: the two folders are encrypted with different keys, and the kernel refuses that move (EXDEV).
+      */
+-    private fun publish(engine: Engine, handled: String? = null, error: String? = null) {
++    private fun putForApp(name: String, bytes: ByteArray, sync: Boolean = true) {
+         val home = appDir() ?: return
+         val files = appDir("files")
+         try {
+             if (files == null) return
+-            val tmp = path(files) + "/status.json.tmp"
++            val tmp = path(files) + "/$name.tmp"
+             try { Os.remove(tmp) } catch (_: Exception) {}
+             val fd = Os.open(tmp, OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 384)
+             try {
+@@ -267,17 +304,13 @@ object EngineMain {
+                 Os.fchown(fd, owner.st_uid, owner.st_gid)
+                 Os.fchmod(fd, 384)                                                // 0600
+                 ParcelFileDescriptor.dup(fd).use { Os.setxattr(path(it), "security.selinux", Os.getxattr(path(home), "security.selinux"), 0) }
+-                val status = LinkedHashMap(engine.status(handled, error))
+-                installCheck()?.let { status["install_check"] = it }
+-                unwellNote()?.let { status["unwell"] = it }
+-                val bytes = Json.write(status).toByteArray()
+                 var at = 0
+                 while (at < bytes.size) at += Os.write(fd, bytes, at, bytes.size - at)
+-                Os.fsync(fd)
++                if (sync) Os.fsync(fd)
+             } finally {
+                 Os.close(fd)
+             }
+-            Os.rename(tmp, path(files) + "/status.json")
++            Os.rename(tmp, path(files) + "/$name")
+         } finally {
+             files?.close(); home.close()
+         }
+@@ -338,11 +371,11 @@ object EngineMain {
+     }
+ 
+     /** Whether the system that just started is one to keep: core Health, asked with this device's own commands. */
+-    private fun healthy(): Boolean {
++    private fun healthy(firstStart: Boolean = false): Boolean {
+         // a development device: a test of the undo marks the start as not well, in the engine's own folder
+         if (File(DEV, "unwell").exists()) return verdict("marked not well for a test")
+         val why = Health({ exec("/system/bin/getprop", it).second }, { exec("/system/bin/pidof", it).second },
+-            { c -> exec(*c.toTypedArray()).let { (code, out) -> if (code == 0) out else null } }, { Thread.sleep(it) }, SETTLE_MS).problem()
++            { c -> exec(*c.toTypedArray()).let { (code, out) -> if (code == 0) out else null } }, { Thread.sleep(it) }, SETTLE_MS, firstStart = firstStart).problem()
+         return why == null || verdict(why)
+     }
+ 
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index ad96ec6..5340eb8 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2,4 +2,5 @@
+ <resources>
+     <string name="app_name">System update</string>
+     <string name="channel_updates">System updates</string>
++    <string name="channel_progress">Update in progress</string>
+ </resources>
+diff --git a/app/src/test/java/com/bookedos/updater/CheckJobTest.kt b/app/src/test/java/com/bookedos/updater/CheckJobTest.kt
+new file mode 100644
+index 0000000..a1ee312
+--- /dev/null
++++ b/app/src/test/java/com/bookedos/updater/CheckJobTest.kt
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater
++
++import android.app.job.JobInfo
++import android.app.job.JobParameters
++import android.app.job.JobScheduler
++import android.content.ComponentName
++import android.content.Context
++import android.content.pm.ApplicationInfo
++import android.content.pm.PackageInfo
++import androidx.test.core.app.ApplicationProvider
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Before
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.Robolectric
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++import org.robolectric.shadow.api.Shadow
++import java.io.File
++
++/** The daily check: what it waits for, and when it asks the engine to keep Google's own OS updater off. */
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [35])
++class CheckJobTest {
++    private val DAY = 24L * 60 * 60 * 1000
++    private lateinit var ctx: Context
++    private val js get() = ctx.getSystemService(JobScheduler::class.java)
++    private val requests get() = File(ctx.createDeviceProtectedStorageContext().filesDir, "requests")
++
++    @Before fun setUp() { ctx = ApplicationProvider.getApplicationContext(); requests.deleteRecursively() }
++
++    private fun playServices(system: Boolean) = shadowOf(ctx.packageManager).installPackage(PackageInfo().apply {
++        packageName = "com.google.android.gms"
++        applicationInfo = ApplicationInfo().apply { packageName = "com.google.android.gms"; flags = if (system) ApplicationInfo.FLAG_SYSTEM else 0 }
++    })
++
++    /** One run of the job, and what it asked the engine for. */
++    private fun run(): List<String> {
++        val job = Robolectric.buildService(CheckJob::class.java).create().get()
++        job.onStartJob(Shadow.newInstanceOf(JobParameters::class.java))
++        val until = System.currentTimeMillis() + 10_000
++        while (!shadowOf(job).isJobFinished && System.currentTimeMillis() < until) Thread.sleep(20)
++        assertTrue("the job ended", shadowOf(job).isJobFinished)
++        return requests.listFiles().orEmpty().map { it.readText() }
++    }
++
++    @Test fun onceADayOnWifiWithTheBatteryNotLow() {
++        CheckJob.schedule(ctx)
++        val j = js.allPendingJobs.single()
++        assertEquals(DAY, j.intervalMillis); assertEquals(JobInfo.NETWORK_TYPE_UNMETERED, j.networkType)
++        assertTrue(j.isRequireBatteryNotLow); assertTrue(j.isPersisted)
++    }
++
++    @Test fun aJobKeptFromBeforeGetsTheBatteryConditionOnce() {
++        fun kept(days: Int, battery: Boolean) = js.schedule(JobInfo.Builder(1, ComponentName(ctx, CheckJob::class.java)).setPeriodic(days * DAY)
++            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setRequiresBatteryNotLow(battery).setPersisted(true).build())
++        kept(1, battery = false)
++        CheckJob.schedule(ctx)
++        assertTrue(js.allPendingJobs.single().isRequireBatteryNotLow)
++        kept(2, battery = true)                                          // told apart by its interval
++        CheckJob.schedule(ctx)
++        assertEquals("one with the condition is left alone", 2 * DAY, js.allPendingJobs.single().intervalMillis)
++    }
++
++    @Test fun withoutGooglesUpdaterTheEngineIsNotStarted() {
++        assertFalse(CheckJob.googleUpdater(ctx))
++        assertEquals(emptyList<String>(), run())
++    }
++
++    @Test fun microgInstalledByThePersonIsNotGooglesUpdater() {
++        playServices(system = false)
++        assertFalse(CheckJob.googleUpdater(ctx))
++        assertEquals(emptyList<String>(), run())
++    }
++
++    @Test fun withPlayServicesBuiltInTheEngineIsAsked() {
++        playServices(system = true)
++        assertTrue(CheckJob.googleUpdater(ctx))
++        val asked = run()
++        assertEquals(1, asked.size); assertTrue(asked[0], "\"daily\"" in asked[0])
++    }
++}
+diff --git a/app/src/test/java/com/bookedos/updater/KeepGoingTest.kt b/app/src/test/java/com/bookedos/updater/KeepGoingTest.kt
+new file mode 100644
+index 0000000..0a26482
+--- /dev/null
++++ b/app/src/test/java/com/bookedos/updater/KeepGoingTest.kt
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater
++
++import android.app.Application
++import android.os.PowerManager
++import androidx.test.core.app.ApplicationProvider
++import org.junit.After
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Before
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.Robolectric
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++import org.robolectric.shadows.ShadowPowerManager
++
++/** A download or install keeps the device awake, from its first moment to its last. */
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [34])
++class KeepGoingTest {
++    private val app: Application = ApplicationProvider.getApplicationContext()
++
++    @Before fun start() { KeepGoing.resetForTest(); Work.resetForTest(); Work.initForTest(Updates(app), app); ShadowPowerManager.reset() }
++    @After fun end() { Work.resetForTest(); KeepGoing.resetForTest() }
++
++    @Test fun startsWithTheDownloadStaysForTheInstallAndEndsWithIt() {
++        Work.setForTest(Phase.CHECKING)
++        assertNull(shadowOf(app).nextStartedService)
++        Work.setForTest(Phase.DOWNLOADING)
++        assertEquals(KeepGoing::class.java.name, shadowOf(app).nextStartedService.component?.className)
++        Work.setForTest(Phase.DOWNLOADING, percent = 40)
++        Work.setForTest(Phase.INSTALLING)
++        assertNull("started once", shadowOf(app).nextStartedService)
++        assertNull("not ended between the two", shadowOf(app).nextStoppedService)
++        Work.setForTest(Phase.IDLE, message = "The download stopped")
++        assertNotNull(shadowOf(app).nextStoppedService)
++    }
++
++    @Test fun holdsTheLockTheDisplayServiceLooksForAndLetsGo() {
++        val s = Robolectric.buildService(KeepGoing::class.java).create().startCommand(0, 1)
++        val lock: PowerManager.WakeLock = ShadowPowerManager.getLatestWakeLock()
++        assertTrue(lock.isHeld)
++        assertEquals("bookedos-update", shadowOf(lock).tag)
++        assertEquals(com.bookedos.updater.core.Awake.NAME, KeepGoing.LOCK)
++        assertNotNull(shadowOf(s.get()).lastForegroundNotification)
++        s.destroy()
++        assertFalse(lock.isHeld)
++    }
++}
+diff --git a/app/src/test/java/com/bookedos/updater/PageStateTest.kt b/app/src/test/java/com/bookedos/updater/PageStateTest.kt
+index 560e87c..2538149 100644
+--- a/app/src/test/java/com/bookedos/updater/PageStateTest.kt
++++ b/app/src/test/java/com/bookedos/updater/PageStateTest.kt
+@@ -61,6 +61,17 @@ class PageStateTest {
+         assertNull(s.action)
+     }
+ 
++    @Test fun installingSaysHowFarItIsAndTheTimeLeft() {
++        val s = PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 47).copy(minutesLeft = 12))
++        assertEquals("Installing 45%", s.heading)
++        assertEquals(listOf("BookedOS 0.0.3", "About 12 minutes left. Keep the device on."), s.lines)
++        assertNull(s.action)
++        // the engine has given a percent but cannot tell the time yet, or has said nothing (an older engine)
++        assertEquals("This can take up to 45 minutes. Keep the device on.", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 5)).lines.last())
++        assertEquals("Installing BookedOS 0.0.3", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING)).heading)
++        assertEquals("About 1 minute left.", PageState.of(input(offered = "0.0.3", phase = Phase.DOWNLOADING, percent = 80).copy(minutesLeft = 1)).lines.last())
++    }
++
+     @Test fun installingAfterTheProcessCameBackUsesTheMarkersName() {
+         val s = PageState.of(input(phase = Phase.INSTALLING, workingOn = "0.0.3"))
+         assertEquals("Installing BookedOS 0.0.3", s.heading)
+diff --git a/app/src/test/java/com/bookedos/updater/ScreensTest.kt b/app/src/test/java/com/bookedos/updater/ScreensTest.kt
+index ae63e9f..47bcd1f 100644
+--- a/app/src/test/java/com/bookedos/updater/ScreensTest.kt
++++ b/app/src/test/java/com/bookedos/updater/ScreensTest.kt
+@@ -123,6 +123,7 @@ class ScreensTest {
+         notes.turn(1); shoot(c.get(), "$prefix-07-available-notes-page-2")
+         Work.setForTest(Phase.DOWNLOADING, percent = 40, offered = release); shoot(c.get(), "$prefix-08-downloading")
+         Work.setForTest(Phase.INSTALLING, offered = release); shoot(c.get(), "$prefix-09-installing")
++        Work.setForTest(Phase.INSTALLING, percent = 45, minutesLeft = 12, offered = release); shoot(c.get(), "$prefix-09b-installing-45")
+         Work.setForTest(Phase.IDLE, offered = shortNotes, message = "Charge to 30% or plug in, then install."); shoot(c.get(), "$prefix-10-error")
+         c.pause().stop().destroy()
+         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L, "notes" to shortNotes.notes)); c = start()
+@@ -185,6 +186,15 @@ class ScreensTest {
+         assertEquals("Installing BookedOS 0.0.3", a.state().heading)
+         assertEquals(null, a.state().action)
+         shoot(a, "dark-20-installing-after-restart-of-app")
++        // the engine says how far it is; another request's numbers are not this install's
++        File(files, "progress.json").writeText("""{"id":"other","percent":80,"minutes_left":1}""")
++        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
++        assertEquals("Installing BookedOS 0.0.3", a.state().heading)
++        File(files, "progress.json").writeText("""{"id":"x1","percent":32,"minutes_left":17}""")
++        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
++        assertEquals("Installing 30%", a.state().heading)
++        assertEquals("About 17 minutes left. Keep the device on.", a.state().lines.last())
++        File(files, "progress.json").delete()
+         // the engine finishes: state restart, and the daily job's answer named in handled
+         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "notes" to "- New"), "handled" to "daily")
+         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+diff --git a/core/src/main/kotlin/com/bookedos/updater/core/Awake.kt b/core/src/main/kotlin/com/bookedos/updater/core/Awake.kt
+new file mode 100644
+index 0000000..07faca5
+--- /dev/null
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Awake.kt
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater.core
++
++import java.io.File
++
++/**
++ * Keeps the device awake while an update is installed. Until 2026-12-31 nothing did: on battery, with the screen off, the
++ * chip slept and the install stood still until someone picked the device up (17:11 to 18:05 on the day it was seen).
++ *
++ * The lock is the kernel's own (/sys/power/wake_lock), since the engine runs outside any app. It is taken with an end, and
++ * renewed while the work runs, so an engine that is killed can never keep the device awake for more than [HOLD_MS].
++ */
++class Awake(private val lock: File = File("/sys/power/wake_lock"), private val unlock: File = File("/sys/power/wake_unlock"), private val renewMs: Long = HOLD_MS / 2) {
++    fun <T> during(work: () -> T): T {
++        hold()
++        val renew = Thread {
++            try { while (true) { Thread.sleep(renewMs); hold() } } catch (_: InterruptedException) {}
++        }.apply { isDaemon = true; name = "awake"; start() }
++        try { return work() } finally {
++            renew.interrupt(); try { renew.join(1000) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
++            try { unlock.writeText(NAME) } catch (_: Exception) {}
++        }
++    }
++
++    /** No lock is no reason to refuse an update: it then goes on as it did before, pausing with the device. */
++    private fun hold() { try { lock.writeText("$NAME ${HOLD_MS * 1_000_000}") } catch (_: Exception) {} }
++
++    companion object { const val NAME = "bookedos-update"; const val HOLD_MS = 600_000L }
++}
+diff --git a/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt b/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt
+index 2ec0acf..5a3d89c 100644
+--- a/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Engine.kt
+@@ -44,6 +44,8 @@ class Engine(
+     private val nowMs: () -> Long = { System.currentTimeMillis() },
+     /** Free bytes in the engine's own folder (a system payload is copied there before it is unpacked). */
+     private val dataFree: () -> Long = { Long.MAX_VALUE },
++    /** How far a whole-system install is, in percent; told once for each new number. Never a reason to fail. */
++    private val progress: (Int) -> Unit = {},
+ ) {
+     enum class After { NOTHING, RESTART }
+ 
+@@ -179,13 +181,19 @@ class Engine(
+         if (release.unpackedSize > sw.spareBytes()) throw Refused("The new system is larger than the spare partition")
+         if (release.size + ROOM_MARGIN > dataFree()) throw Refused("Not enough free space to check the update")
+         val packed = File(work, "system.img.zst")
++        var told = -1
++        fun tell(p: Int) { if (p > told) { told = p; try { progress(p) } catch (_: Exception) {} } }
++        tell(0)
+         if (copyExactly(src, packed, release.size) != release.sha256) throw Refused("The downloaded update does not match the update list")
+         // the spare is not in use: whatever lands there before the checks pass changes nothing that runs
+-        val written = try { packed.inputStream().buffered(1 shl 20).use { z -> Unpack.zstd(z, release.unpackedSize).use { sw.write(it, release.unpackedSize) } } }
++        tell(Progress.COPIED)
++        val counted = { Progress.Counted(packed.inputStream()) { tell(Progress.part(Progress.COPIED, Progress.UNPACKED, it, release.size)) } }
++        val written = try { counted().buffered(1 shl 20).use { z -> Unpack.zstd(z, release.unpackedSize).use { sw.write(it, release.unpackedSize) } } }
+             catch (t: Throwable) { throw problem(t) }
+         packed.delete()
+         if (written != release.unpackedSha256) throw Refused("The new system does not match the update list")
+-        if (sw.readBack(release.unpackedSize) != release.unpackedSha256) throw Refused("The new system did not read back correctly from the device")
++        val back = sw.readBack(release.unpackedSize) { tell(Progress.part(Progress.UNPACKED, 100, it, release.unpackedSize)) }
++        if (back != release.unpackedSha256) throw Refused("The new system did not read back correctly from the device")
+         put(pendingFile, Json.write(linkedMapOf(
+             "kind" to release.kind.word, "name" to release.name, "build" to release.build, "date" to release.date,
+             "notes" to release.notes, "from_name" to was.name, "from_build" to was.build, "compile" to emptyList<String>(), "at" to now(),
+diff --git a/core/src/main/kotlin/com/bookedos/updater/core/Health.kt b/core/src/main/kotlin/com/bookedos/updater/core/Health.kt
+index d659ae0..2c1aacc 100644
+--- a/core/src/main/kotlin/com/bookedos/updater/core/Health.kt
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Health.kt
+@@ -9,6 +9,13 @@ package com.bookedos.updater.core
+  * services and the display service all say "running" (a service the image does not have says nothing, and that is
+  * not well either: without epdbridge the screen shows nothing); the package manager answers; and the home screen's
+  * process is alive and not being restarted over and over.
++ *
++ * [firstStart]: the installer's check after a fresh install, whose answer is written once and undoes nothing. Android
++ * does not start setup (the home screen until setup is done) while "Allow USB debugging?" is open, and a computer with
++ * an adb server running asks that at the first start (our Go 7 2026-12-12, answered after 18 minutes; most likely a
++ * user's BK-6SRE4B and BK-W6QZQ3). So a home screen that is not there yet is waited for: as long as that question is
++ * open, and [FIRST_WAIT_MS] without it. An update's check never waits: the boot guard restarts a start that has not
++ * said "ok" after 8 minutes.
+  */
+ class Health(
+     private val prop: (String) -> String,
+@@ -18,6 +25,7 @@ class Health(
+     private val sleep: (Long) -> Unit,
+     private val settleMs: Long = 30_000L,
+     private val homeMs: Long = 10_000L,
++    private val firstStart: Boolean = false,
+ ) {
+     /** null when well; else the reason, for the engine's log. */
+     fun problem(): String? {
+@@ -31,6 +39,10 @@ class Health(
+             if (state != "running") return "$service is ${state.ifEmpty { "missing" }}"
+         }
+         if (run(listOf("/system/bin/cmd", "package", "path", "android"))?.startsWith("package:") != true) return "the package manager does not answer"
++        if (firstStart) {
++            waitForHome()
++            if (pidOf("system_server") != before) return "the system process restarted"
++        }
+         val pkg = home() ?: return "no home screen"
+         if (pkg == CHOOSER) return null                 // two home screens and no choice yet: the person is asked, nothing crashed
+         var pid = pidOf(pkg)
+@@ -47,6 +59,23 @@ class Health(
+         return null
+     }
+ 
++    /** Returns once the home screen runs (or Android asks which one to use), or the time for it is over. */
++    private fun waitForHome() {
++        var alone = 0L
++        var asked = 0L
++        while (true) {
++            val pkg = home()
++            if (pkg == CHOOSER || (pkg != null && pidOf(pkg).isNotEmpty())) return
++            if (usbQuestion()) asked += LOOK_MS else alone += LOOK_MS
++            if (alone > FIRST_WAIT_MS || asked > QUESTION_WAIT_MS) return
++            sleep(LOOK_MS)
++        }
++    }
++
++    /** Whether "Allow USB debugging?" is open. Its place in the task list counts, not the top: asleep, nothing is on top. */
++    private fun usbQuestion(): Boolean = run(listOf("/system/bin/dumpsys", "activity", "activities"))
++        ?.lineSequence()?.any { "Hist " in it && USB_QUESTION in it } == true
++
+     /** The package of the home screen Android would open, or null. */
+     private fun home(): String? {
+         val out = run(listOf("/system/bin/cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
+@@ -58,6 +87,10 @@ class Health(
+     companion object {
+         val SERVICES = listOf("zygote", "surfaceflinger", "servicemanager", "epdbridge")
+         const val CHOOSER = "android"
++        const val USB_QUESTION = ".usb.UsbDebuggingActivity"
++        const val LOOK_MS = 5_000L
++        const val FIRST_WAIT_MS = 300_000L
++        const val QUESTION_WAIT_MS = 12 * 3_600_000L
+ 
+         /**
+          * A number for each reason [problem] gives, carried in the installer's check code (InstallCheck) so the computer
+diff --git a/core/src/main/kotlin/com/bookedos/updater/core/Progress.kt b/core/src/main/kotlin/com/bookedos/updater/core/Progress.kt
+new file mode 100644
+index 0000000..eba7668
+--- /dev/null
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Progress.kt
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater.core
++
++import java.io.FilterInputStream
++import java.io.InputStream
++
++/**
++ * How far a whole-system install is, for the page (owner, 2026-12-27: "no status at all, time remaining"). Checking the
++ * download is the first 2%, unpacking it into the spare the next 94%, reading it back the last 4%: on a Go 7 the
++ * unpacking is nearly all of the time. It is measured in packed bytes, since the image's empty blocks unpack at once.
++ */
++object Progress {
++    const val COPIED = 2
++    const val UNPACKED = 96
++    /** 100 is never said: the install is over when the engine says so. */
++    const val MOST = 99
++
++    fun part(from: Int, to: Int, done: Long, of: Long): Int =
++        if (of <= 0) from else (from + (to - from) * done.coerceIn(0, of) / of).toInt().coerceAtMost(MOST)
++
++    /** Whole minutes left at the pace so far, rounded up; null while it is too early to say. */
++    fun minutesLeft(percent: Int, elapsedMs: Long): Int? {
++        if (percent < 5 || percent > 100 || elapsedMs < 20_000) return null
++        return ((elapsedMs * (100 - percent) / percent + 59_999) / 60_000).toInt()
++    }
++
++    /** "About 12 minutes left." */
++    fun words(minutes: Int): String = when {
++        minutes <= 0 -> "Less than a minute left."
++        minutes == 1 -> "About 1 minute left."
++        else -> "About $minutes minutes left."
++    }
++
++    /** Tells [on] how many bytes were read so far. */
++    class Counted(input: InputStream, private val on: (Long) -> Unit) : FilterInputStream(input) {
++        private var n = 0L
++        private fun add(r: Long) { if (r > 0) { n += r; on(n) } }
++        override fun read(): Int = super.read().also { if (it >= 0) add(1) }
++        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { add(it.toLong()) }
++        override fun skip(k: Long): Long = super.skip(k).also { add(it) }
++    }
++}
+diff --git a/core/src/main/kotlin/com/bookedos/updater/core/Running.kt b/core/src/main/kotlin/com/bookedos/updater/core/Running.kt
+new file mode 100644
+index 0000000..0d86de6
+--- /dev/null
++++ b/core/src/main/kotlin/com/bookedos/updater/core/Running.kt
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater.core
++
++import java.io.File
++
++/**
++ * The install the engine is working on, noted in the engine's own folder while it runs. A note still there at the next
++ * start is an install that a restart or an empty battery cut off: its request is gone, so without this nothing would
++ * ever answer it, and the page would say "Installing" until its 90 minutes were over (2026-12-27).
++ */
++class Running(private val file: File) {
++    /** Never lets an install fail for the sake of the note. */
++    fun start(id: String) { try { file.writeText(id) } catch (_: Exception) {} }
++
++    fun end() { file.delete() }
++
++    /** The request that was cut off, once: the note is gone after this. */
++    fun cutOff(): String? {
++        val id = try { file.takeIf { it.isFile }?.readText()?.trim() } catch (_: Exception) { null }
++        file.delete()
++        return id?.takeIf { it.isNotEmpty() }
++    }
++}
+diff --git a/core/src/main/kotlin/com/bookedos/updater/core/SystemSwap.kt b/core/src/main/kotlin/com/bookedos/updater/core/SystemSwap.kt
+index 062e7f8..f6b4ec7 100644
+--- a/core/src/main/kotlin/com/bookedos/updater/core/SystemSwap.kt
++++ b/core/src/main/kotlin/com/bookedos/updater/core/SystemSwap.kt
+@@ -74,7 +74,7 @@ class SystemSwap(
+     }
+ 
+     /** The SHA-256 of the first [size] bytes of the spare as the device holds them. */
+-    fun readBack(size: Long): String {
++    fun readBack(size: Long, done: (Long) -> Unit = {}): String {
+         val p = spare()
+         dropCaches()
+         val md = MessageDigest.getInstance("SHA-256")
+@@ -88,6 +88,7 @@ class SystemSwap(
+                     val n = minOf(buf.size.toLong(), room, left).toInt()
+                     d.seek(at); d.readFully(buf, 0, n); md.update(buf, 0, n)
+                     at += n; room -= n; left -= n
++                    done(size - left)
+                 }
+                 if (left == 0L) break
+             }
+diff --git a/core/src/test/kotlin/com/bookedos/updater/core/AwakeTest.kt b/core/src/test/kotlin/com/bookedos/updater/core/AwakeTest.kt
+new file mode 100644
+index 0000000..c5618f4
+--- /dev/null
++++ b/core/src/test/kotlin/com/bookedos/updater/core/AwakeTest.kt
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater.core
++
++import java.io.File
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++
++class AwakeTest {
++    @get:Rule val tmp = TemporaryFolder()
++    private val lock by lazy { File(tmp.root, "lock") }
++    private val unlock by lazy { File(tmp.root, "unlock") }
++
++    @Test fun heldWhileTheWorkRunsAndGivenBackAfter() {
++        val out = Awake(lock, unlock).during {
++            assertEquals("bookedos-update 600000000000", lock.readText())
++            assertFalse(unlock.exists())
++            7
++        }
++        assertEquals(7, out)
++        assertEquals("bookedos-update", unlock.readText())
++    }
++
++    @Test fun givenBackWhenTheInstallFails() {
++        try { Awake(lock, unlock).during { throw IllegalStateException("x") }; fail() } catch (_: IllegalStateException) {}
++        assertEquals("bookedos-update", unlock.readText())
++    }
++
++    @Test fun renewedWhileItRunsAndNeverAfter() {
++        Awake(lock, unlock, renewMs = 20).during { lock.delete(); val end = System.currentTimeMillis() + 5000; while (!lock.exists() && System.currentTimeMillis() < end) Thread.sleep(5); assertTrue(lock.exists()) }
++        lock.delete(); Thread.sleep(100)
++        assertFalse(lock.exists())
++    }
++
++    @Test fun noLockIsNoReasonToRefuse() {
++        val none = File(tmp.root, "missing/lock")
++        assertEquals(1, Awake(none, none).during { 1 })
++    }
++}
+diff --git a/core/src/test/kotlin/com/bookedos/updater/core/HealthTest.kt b/core/src/test/kotlin/com/bookedos/updater/core/HealthTest.kt
+index a086871..8ee7ae9 100644
+--- a/core/src/test/kotlin/com/bookedos/updater/core/HealthTest.kt
++++ b/core/src/test/kotlin/com/bookedos/updater/core/HealthTest.kt
+@@ -16,8 +16,10 @@ class HealthTest {
+         val slept = ArrayList<Long>()
+         private val looks = HashMap<String, Int>()
+         private fun next(name: String, l: List<String>): String { val i = looks.getOrDefault(name, 0); looks[name] = i + 1; return l[minOf(i, l.size - 1)] }
+-        fun health() = Health({ props[it] ?: "" }, { if (it == "system_server") next(it, system) else next(it, home) },
+-            { c -> if ("path" in c) packages else homeLine }, { slept.add(it) })
++        /** One answer per look at the open screens; the last one repeats. */
++        var screens = listOf("  * Hist  #0: ActivityRecord{1 u0 com.android.settings/.FallbackHome t1}")
++        fun health(firstStart: Boolean = false) = Health({ props[it] ?: "" }, { if (it == "system_server") next(it, system) else next(it, home) },
++            { c -> if ("path" in c) packages else if ("activities" in c) next("screens", screens) else homeLine }, { slept.add(it) }, firstStart = firstStart)
+     }
+ 
+     /** Every reason has its own number, none is 0 (not said) or 1 (well); the installer's REASONS has the same list. */
+@@ -66,6 +68,39 @@ class HealthTest {
+         assertNull(late.health().problem()); assertEquals(listOf(30_000L, 10_000L, 10_000L), late.slept)
+     }
+ 
++    private val question = "    * Hist  #0: ActivityRecord{19192136 u0 com.android.systemui/.usb.UsbDebuggingActivity t7}"
++
++    /** BK-W6QZQ3 (2026-12-28): setup opened late, and the one look had already said "not running". */
++    @Test fun aFirstStartWaitsForSetupBehindTheUsbQuestion() {
++        val hour = 720                                   // looks, 5 s apart: far past the time setup gets on its own
++        val d = Device().apply { home = List(hour) { "" } + "77"; screens = listOf(question) }
++        assertNull(d.health(firstStart = true).problem())
++        assertEquals(hour - 1, d.slept.count { it == Health.LOOK_MS })
++        // the same device at an update's start: no wait, the guard is counting
++        val update = Device().apply { home = List(hour) { "" } + "77"; screens = listOf(question) }
++        assertEquals("the home screen is not running", update.health().problem())
++        assertEquals(listOf(30_000L, 10_000L), update.slept)
++    }
++
++    @Test fun aFirstStartWithoutAHomeScreenStillEnds() {
++        val d = Device().apply { home = listOf("") }
++        assertEquals("the home screen is not running", d.health(firstStart = true).problem())
++        assertEquals(Health.FIRST_WAIT_MS, d.slept.count { it == Health.LOOK_MS } * Health.LOOK_MS)
++        // a question named only as the last paused screen is not open any more
++        val gone = Device().apply { home = listOf(""); screens = listOf(question.replace("* Hist  #0", "mLastPausedActivity")) }
++        assertEquals("the home screen is not running", gone.health(firstStart = true).problem())
++        assertEquals(Health.FIRST_WAIT_MS, gone.slept.count { it == Health.LOOK_MS } * Health.LOOK_MS)
++    }
++
++    @Test fun aFirstStartStillSeesACrashingHomeScreenAndARestartedSystem() {
++        val crash = Device().apply { home = listOf("", "10", "20", "30") }
++        assertEquals("the home screen keeps restarting", crash.health(firstStart = true).problem())
++        val restarted = Device().apply { system = listOf("900", "900", "1400"); home = listOf("", "", "", "50") }
++        assertEquals("the system process restarted", restarted.health(firstStart = true).problem())
++        val quick = Device()
++        assertNull(quick.health(firstStart = true).problem()); assertEquals(listOf(30_000L), quick.slept)
++    }
++
+     @Test fun twoHomeScreensAndNoChoiceYetIsWell() {
+         assertNull(Device().apply { homeLine = "android/com.android.internal.app.ResolverActivity"; home = listOf("") }.health().problem())
+     }
+diff --git a/core/src/test/kotlin/com/bookedos/updater/core/ProgressTest.kt b/core/src/test/kotlin/com/bookedos/updater/core/ProgressTest.kt
+new file mode 100644
+index 0000000..6871654
+--- /dev/null
++++ b/core/src/test/kotlin/com/bookedos/updater/core/ProgressTest.kt
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater.core
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class ProgressTest {
++    @Test fun aPartOfTheWork() {
++        assertEquals(2, Progress.part(2, 96, 0, 904_054_903))
++        assertEquals(49, Progress.part(2, 96, 452_027_452, 904_054_903))
++        assertEquals(96, Progress.part(2, 96, 904_054_903, 904_054_903))
++        assertEquals("never 100", 99, Progress.part(96, 100, 10, 10))
++        assertEquals("more than said, or nothing to do", listOf(96, 2), listOf(Progress.part(2, 96, 11, 10), Progress.part(2, 96, 0, 0)))
++    }
++
++    @Test fun theBytesReadAreCounted() {
++        val at = ArrayList<Long>()
++        Progress.Counted(ByteArray(1000).inputStream()) { at += it }.use { s ->
++            val b = ByteArray(300)
++            s.read(); while (s.read(b, 0, b.size) >= 0) {}
++        }
++        assertEquals(listOf(1L, 301L, 601L, 901L, 1000L), at)
++    }
++
++    @Test fun theTimeLeftFollowsThePaceSoFar() {
++        assertNull("too early", Progress.minutesLeft(4, 60_000))
++        assertNull("too early", Progress.minutesLeft(30, 5_000))
++        assertEquals(12, Progress.minutesLeft(50, 12 * 60_000L)!!)
++        assertEquals("rounded up", 1, Progress.minutesLeft(99, 25 * 60_000L)!!)
++        assertEquals(listOf("Less than a minute left.", "About 1 minute left.", "About 12 minutes left."), listOf(0, 1, 12).map { Progress.words(it) })
++    }
++}
+diff --git a/core/src/test/kotlin/com/bookedos/updater/core/RunningTest.kt b/core/src/test/kotlin/com/bookedos/updater/core/RunningTest.kt
+new file mode 100644
+index 0000000..9a1b682
+--- /dev/null
++++ b/core/src/test/kotlin/com/bookedos/updater/core/RunningTest.kt
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package com.bookedos.updater.core
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++import java.io.File
++
++class RunningTest {
++    @get:Rule val tmp = TemporaryFolder()
++
++    @Test fun `an install cut off by a restart is named once at the next start`() {
++        val f = File(tmp.root, "installing")
++        Running(f).start("a1")
++        assertEquals("a1", Running(f).cutOff())
++        assertNull(Running(f).cutOff())
++    }
++
++    @Test fun `an install that ended leaves nothing`() {
++        val r = Running(File(tmp.root, "installing"))
++        r.start("a1"); r.end()
++        assertNull(r.cutOff())
++    }
++
++    @Test fun `a folder that cannot be written does not stop an install`() {
++        val r = Running(File(tmp.root, "missing/installing"))
++        r.start("a1"); r.end()
++        assertNull(r.cutOff())
++    }
++}
+diff --git a/core/src/test/kotlin/com/bookedos/updater/core/SystemSwapTest.kt b/core/src/test/kotlin/com/bookedos/updater/core/SystemSwapTest.kt
+index 56e756f..da22e8f 100644
+--- a/core/src/test/kotlin/com/bookedos/updater/core/SystemSwapTest.kt
++++ b/core/src/test/kotlin/com/bookedos/updater/core/SystemSwapTest.kt
+@@ -177,6 +177,7 @@ class SystemSwapTest {
+         val rawSize = 3208704L
+         val rawSha = "b481a9eeb95635e921b54fc938d71e40491f4337961284e5f61ebb6c75763c07"
+         val k = Kit.Keys()
++        val told = ArrayList<Int>()
+ 
+         fun attempt(name: String, release: Map<String, Any?>, payload: ByteArray = zst): Pair<Setup, Throwable?> {
+             val s = Setup(name)
+@@ -185,7 +186,8 @@ class SystemSwapTest {
+             File(dl, "keys.json").writeBytes(k.first)
+             File(dl, "feed.json").writeBytes(Kit.envelope(Kit.feed(Kit.STABLE, 2, listOf(release)), k.rel1))
+             File(dl, "system.img.zst").writeBytes(payload)
+-            val e = Engine(DirFsOps(root, confine = "/system"), File(work, "$name-engine"), s.guard, k.roots, Kit.CHANNEL, { "t" }, system = s.swap, nowMs = { Kit.NOW })
++            val e = Engine(DirFsOps(root, confine = "/system"), File(work, "$name-engine"), s.guard, k.roots, Kit.CHANNEL, { "t" }, system = s.swap, nowMs = { Kit.NOW },
++                progress = { told += it; throw IllegalStateException("the page could not be told") })     // never a reason to fail
+             val before = s.names()
+             val problem = try { e.install(File(dl, "keys.json"), File(dl, "feed.json"), File(dl, "system.img.zst")); null } catch (t: Throwable) { t }
+             if (problem != null) {
+@@ -197,6 +199,9 @@ class SystemSwapTest {
+ 
+         val (ok, problem) = attempt("zst-good", Kit.system(2026120101, "1.1.0", zst, rawSize, rawSha))
+         assertNull(problem)
++        assertEquals("only ever up, each number once", told.distinct().sorted(), told)
++        assertEquals(0, told.first()); assertEquals(Progress.MOST, told.last())
++        assertTrue("$told", Progress.COPIED in told && Progress.UNPACKED in told)       // this sample is read in one piece: ProgressTest has the steps
+         assertEquals("system", ok.guard.pending()!!.kind)
+         // the new system is system_a now, and holds exactly the raw image
+         RandomAccessFile(ok.sup, "r").use { f ->
+diff --git a/system/sysconfig-bookedupdater.xml b/system/sysconfig-bookedupdater.xml
+index e9d229f..b69790e 100644
+--- a/system/sysconfig-bookedupdater.xml
++++ b/system/sysconfig-bookedupdater.xml
+@@ -3,4 +3,7 @@
+      job until someone opens it. The daily update check must run on a device whose owner never opened this page. -->
+ <config>
+     <initial-package-state package="com.bookedos.updater" stopped="false"/>
++    <!-- An update the person started goes on with the screen off: in Doze the app would lose the network and its wake
++         lock. It runs nothing else but the daily check, and that is a job Doze still holds back. -->
++    <allow-in-power-save package="com.bookedos.updater"/>
+ </config>

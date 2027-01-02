@@ -1,0 +1,170 @@
+diff -ru -x build a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-31 06:45:09
++++ b/app/build.gradle.kts	2026-12-31 06:45:10
+@@ -14,8 +14,8 @@
+         applicationId = "com.bookedos.reader"
+         minSdk = 30
+         targetSdk = 36
+-        versionCode = 5
+-        versionName = "0.1.4"
++        versionCode = 6
++        versionName = "0.1.5"
+         // one device, one ABI: nothing native ships today, and a library that brings native code will not add the other three
+         ndk { abiFilters += "arm64-v8a" }
+     }
+diff -ru -x build a/app/src/main/java/com/bookedos/reader/epd/EpdBridgeBackend.kt b/app/src/main/java/com/bookedos/reader/epd/EpdBridgeBackend.kt
+--- a/app/src/main/java/com/bookedos/reader/epd/EpdBridgeBackend.kt	2026-12-25 22:03:29
++++ b/app/src/main/java/com/bookedos/reader/epd/EpdBridgeBackend.kt	2026-12-31 06:45:10
+@@ -354,6 +354,14 @@
+          */
+         @Volatile @JvmStatic var darkPages = false
+ 
++        /**
++         * The Palma (2026-12-31): this panel has one full pass, and it flashes the whole glass whatever box is named, in either
++         * palette. A clean of residue ([UpdateQuality.CLEAN]: a bar, a sheet, a dialog, a list, a return) therefore goes in
++         * greys, as Boox's own modes paint every change here, and the flash is kept for [UpdateQuality.FLASH]: Auto Clean
++         * Screen's count, and a clean asked for by name.
++         */
++        @Volatile @JvmStatic var wholeGlass: Boolean = try { File("/system/etc/epdbridge.device").readText().trim() == "palma1" } catch (_: Exception) { false }
++
+         const val WAVE_GC16 = 2
+         /** The driver's request number for the dark-mode table (GLD16, slot 5 of the modified waveform file). */
+         const val WAVE_GLD16 = 6
+@@ -389,6 +397,7 @@
+          */
+         fun waveFor(q: UpdateQuality, dark: Boolean): Pair<Int, Int> = when {
+             dark && q == UpdateQuality.CLEAN -> WAVE_GC16 to FLAG_DARK_CLEAN
++            wholeGlass && q == UpdateQuality.CLEAN -> WAVE_GC16 to 0
+             // a box turned as a page: the dark turn's update (GLD16, full mode in the daemon), confined to the box
+             dark && q == UpdateQuality.TURN -> WAVE_GLD16 to FLAG_FLASH
+             dark && q == UpdateQuality.RESET -> WAVE_GC16 to FLAG_DARK_CLEAN
+diff -ru -x build a/app/src/main/java/com/bookedos/reader/plugin/libby/LibbyReadActivity.kt b/app/src/main/java/com/bookedos/reader/plugin/libby/LibbyReadActivity.kt
+--- a/app/src/main/java/com/bookedos/reader/plugin/libby/LibbyReadActivity.kt	2026-12-25 22:03:29
++++ b/app/src/main/java/com/bookedos/reader/plugin/libby/LibbyReadActivity.kt	2026-12-31 06:45:10
+@@ -529,7 +529,7 @@
+                         withMarks { _, _ -> }; main.postDelayed({ if (!isFinishing) withMarks { _, _ -> } }, MARKS_SYNC_MS)
+                         openingCard?.let { (it.parent as? ViewGroup)?.removeView(it) }; openingCard = null   // the page comes in in its place
+                         root.setBackgroundColor(if (prefs.darkMode) Color.BLACK else Color.WHITE); web.visibility = View.VISIBLE; root.visibility = View.VISIBLE
+-                        root.postOnAnimation { root.postOnAnimation { if (!isFinishing) cleanNow("the page is in", flash = prefs.darkMode) } }   /* the shelf out, the page in, one full */
++                        root.postOnAnimation { root.postOnAnimation { if (!isFinishing) cleanNow("the page is in", flash = prefs.darkMode && !com.bookedos.reader.epd.EpdBridgeBackend.wholeGlass) } }   /* the shelf out, the page in, one full */
+                         val before = if (offlineCopy) null else store.offline(titleId)
+                         landedAt(landed)
+                         // Libby's question about a further place on another device comes back from its server a little later
+@@ -678,7 +678,7 @@
+         // the periodic clean is the flash in either palette, asked once the settle has painted the turn: on dark pages the
+         // white flash as well (2026-10-09: the grey clean did not clear the leftovers of the plain turns before it,
+         // "the flashes arent actually cleaning"); every other clean keeps the palette's own
+-        if (clean) cleanNow("every $every turns", flash = prefs.darkMode) else if (!prefs.darkMode) requestPageUpdate(UpdateQuality.TEXT)
++        if (clean) cleanNow("every $every turns", flash = prefs.darkMode || com.bookedos.reader.epd.EpdBridgeBackend.wholeGlass) else if (!prefs.darkMode) requestPageUpdate(UpdateQuality.TEXT)
+     }
+ 
+     /**
+@@ -710,13 +710,15 @@
+      * settle is the turn (as before 2026-09-24); in the light the clean flashes as before.
+      */
+     private fun cleanNow(why: String, overSheet: Boolean = false, flash: Boolean = false, late: Boolean = false) {
+-        turnsSinceClean = 0
++        val whole = com.bookedos.reader.epd.EpdBridgeBackend.wholeGlass   // the Palma: only a flash that is sent starts the count again
++        if (!whole) turnsSinceClean = 0
+         when {
+             offerShown || troubleShown -> Log.i(TAG, "clean left to the question: $why")
+             sheet != null && !overSheet -> { sheetDirty = true; Log.i(TAG, "clean owed to the sheet: $why") }
+             else -> {
+                 // with no sheet up, a whole-screen clean pays whatever a sheet was owed
+                 if (sheet == null) sheetDirty = false
++                if (whole && flash) turnsSinceClean = 0
+                 cleanedAt = SystemClock.uptimeMillis()
+                 if (late && prefs.darkMode) { Log.i(TAG, "left to the settle (dark pages): $why"); return }
+                 Log.i(TAG, "clean: $why"); requestPageUpdate(if (flash) UpdateQuality.FLASH else UpdateQuality.CLEAN)
+@@ -1274,7 +1276,7 @@
+         if (skinned && fn > 0 && fp > 0) { c.addView(row("Jump to furthest read", pageLabel(fp.toFloat() / fn), 0) { closeSheet(); seekPercent(fp.toFloat() / fn, "furthest read") }); c.addView(Design.rowRule(this)) }
+         // the one bookmark (toggleBookmark keeps one): found in Libby's marks when the row is tapped, so the sheet opens at once
+         if (skinned && (where.bookmarked || lastBookmark != null)) { c.addView(row("Jump to bookmark", lastBookmark?.let { pageLabel(it.percent) } ?: "", 0) { closeSheet(); withMarks { bookmarks, _ -> lastBookmark = bookmarks.firstOrNull(); val m = bookmarks.firstOrNull(); if (m != null) goToMark(m) else PanelClean.toast(this, "No bookmark yet") } }); c.addView(Design.rowRule(this)) }
+-        c.addView(row("Clean the screen", "", 0) { closeSheet(); cleanNow("Clean the screen") }); c.addView(Design.rowRule(this))
++        c.addView(row("Clean the screen", "", 0) { closeSheet(); cleanNow("Clean the screen", flash = com.bookedos.reader.epd.EpdBridgeBackend.wholeGlass) }); c.addView(Design.rowRule(this))
+         if (prefs.darkMode) { c.addView(row("Flash the screen", "", 0) { closeSheet(); cleanNow("Flash the screen", flash = true) }); c.addView(Design.rowRule(this)) }
+         c.addView(row("Status Line Options", "", 0) { closeSheet(); openStatusSheet() }); c.addView(Design.rowRule(this))
+         if (titleId.isNotBlank()) {
+diff -ru -x build a/app/src/main/java/com/bookedos/reader/ui/ReaderActivity.kt b/app/src/main/java/com/bookedos/reader/ui/ReaderActivity.kt
+--- a/app/src/main/java/com/bookedos/reader/ui/ReaderActivity.kt	2026-12-25 22:03:29
++++ b/app/src/main/java/com/bookedos/reader/ui/ReaderActivity.kt	2026-12-31 06:45:10
+@@ -633,7 +633,7 @@
+         if (wantClean && sheet != null) sheetDirty = true
+         // the periodic clean on dark pages is the white flash (2026-10-09: the grey clean did not clear the leftovers
+         // of the plain turns before it, "the flashes arent actually cleaning"); every other clean keeps the palette's own
+-        val q = if (wantClean && sheet == null) (if (periodic && prefs.darkMode) UpdateQuality.FLASH else owedClean()) else UpdateQuality.TEXT
++        val q = if (wantClean && sheet == null) (if (periodic && (prefs.darkMode || EpdBridgeBackend.wholeGlass)) UpdateQuality.FLASH else owedClean()) else UpdateQuality.TEXT
+         if (q != UpdateQuality.TEXT) cleanOnLanding = false
+         // TEXT over the whole page is not posted (EpdBridgeBackend.wouldFlash): the daemon flashed it, which was the
+         // flash on every tap turn. The settled repaint of the new frame paints the page, as for a side-button turn.
+@@ -1301,7 +1301,8 @@
+     private fun requestPageUpdate(q: UpdateQuality, picture: Boolean = true, darkClean: Rect? = null): Boolean {
+         // a whole-screen clean with no sheet up pays whatever was owed: the count to the next periodic one starts again,
+         // and a sheet closed next owes nothing (the status line settings clean as they go, then the sheet is dismissed)
+-        if ((q == UpdateQuality.CLEAN || q == UpdateQuality.FLASH) && sheet == null) { turnsSinceClean = 0; sheetDirty = false }
++        // a clean in greys (the Palma, EpdBridgeBackend.wholeGlass) clears less than the flash: the count to that one runs on
++        if ((q == UpdateQuality.CLEAN || q == UpdateQuality.FLASH) && sheet == null) { if (q == UpdateQuality.FLASH || !EpdBridgeBackend.wholeGlass) turnsSinceClean = 0; sheetDirty = false }
+         if (q == UpdateQuality.CLEAN || q == UpdateQuality.FLASH) cleanedAt = SystemClock.uptimeMillis()
+         if (!backend.fastPathAvailable) return false
+         // a flash: a dark clean asked just before it (closeSheet's, for Flash the screen) stands aside (askWhenShown)
+@@ -2051,7 +2052,7 @@
+         // asked for by name: a flash whatever the palette, the one clean that reaches residue on pixels that do not change
+         // the palette's clean: the flash in the light, the dark clean on dark pages (nothing bright); on dark pages the
+         // white flash stays available by name, the one clean that also re-drives the text (2026-09-26)
+-        c.addView(row("Clean the screen", "", 0, { closeSheet(); requestPageUpdate(UpdateQuality.CLEAN) }))
++        c.addView(row("Clean the screen", "", 0, { closeSheet(); requestPageUpdate(if (EpdBridgeBackend.wholeGlass) UpdateQuality.FLASH else UpdateQuality.CLEAN) }))
+         if (prefs.darkMode) { c.addView(Design.rowRule(this)); c.addView(row("Flash the screen", "", 0, { closeSheet(); requestPageUpdate(UpdateQuality.FLASH) })) }
+         c.addView(Design.rowRule(this))
+         c.addView(row("Status Line Options", "", 0, { closeSheet(); openStatusSheet() }))
+diff -ru -x build a/app/src/test/java/com/bookedos/reader/PanelRequestTest.kt b/app/src/test/java/com/bookedos/reader/PanelRequestTest.kt
+--- a/app/src/test/java/com/bookedos/reader/PanelRequestTest.kt	2026-12-25 22:03:29
++++ b/app/src/test/java/com/bookedos/reader/PanelRequestTest.kt	2026-12-31 06:45:09
+@@ -207,6 +207,16 @@
+         } finally { com.bookedos.reader.ui.Design.setDark(false) }
+     }
+ 
++    // The Palma (2026-12-31: too many flashes): every full pass flashes the whole glass there
++    @Test fun `on a panel that flashes whole, only a flash is a flash`() {
++        try {
++            EpdBridgeBackend.wholeGlass = true
++            assertEquals("a clean on light pages goes in greys", 2 to 0, EpdBridgeBackend.waveFor(UpdateQuality.CLEAN, false))
++            assertEquals("on dark pages it stays the dark clean", 2 to EpdBridgeBackend.FLAG_DARK_CLEAN, EpdBridgeBackend.waveFor(UpdateQuality.CLEAN, true))
++            for (dark in listOf(false, true)) assertEquals("asked by name or by the count", 2 to 1, EpdBridgeBackend.waveFor(UpdateQuality.FLASH, dark))
++        } finally { EpdBridgeBackend.wholeGlass = false }
++    }
++
+     // A request posted while another app (or the lock screen) is in front waited in the ring, and the daemon replayed it
+     // as a flash when the app came back. Nothing is posted until a screen of the app is resumed again.
+     @Test fun `nothing is posted while no screen of the app is in front`() {
+diff -ru -x build a/app/src/test/java/com/bookedos/reader/ReadingTest.kt b/app/src/test/java/com/bookedos/reader/ReadingTest.kt
+--- a/app/src/test/java/com/bookedos/reader/ReadingTest.kt	2026-12-25 22:03:29
++++ b/app/src/test/java/com/bookedos/reader/ReadingTest.kt	2026-12-31 06:45:09
+@@ -534,6 +534,28 @@
+ 
+     // ------------------------------------------------------------------ reading-6
+ 
++    /** The Palma: in either palette Auto Clean Screen's count is what flashes, and a clean in greys meanwhile does not restart it. */
++    @Test fun onAPanelThatFlashesWholeTheCountIsTheFlash() {
++        for (dark in listOf(false, true)) {
++            Prefs(ctx).darkMode = dark; Prefs(ctx).cleanEvery = 4   // the first page counts too
++            com.bookedos.reader.epd.EpdBridgeBackend.wholeGlass = true
++            org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
++            try {
++                val id = Reading.addBook(ctx, page = 3, pages = 28)
++                val panel = PanelRecorder(); val a = Reading.open(ctx, id, FakeBook(), panel)
++                fun wait() { Reading.settle(a); shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200)) }
++                wait(); val n0 = panel.requests.size
++                key(a, KeyEvent.KEYCODE_PAGE_DOWN); wait(); key(a, KeyEvent.KEYCODE_PAGE_DOWN); wait()
++                assertFalse("no flash before the count (dark $dark): ${panel.requests.drop(n0)}", UpdateQuality.FLASH in panel.requests.drop(n0))
++                menu(a, "More"); wait(); @Suppress("DEPRECATION") a.onBackPressed(); wait()
++                assertFalse("a sheet flashes nothing (dark $dark): ${panel.requests.drop(n0)}", UpdateQuality.FLASH in panel.requests.drop(n0))
++                key(a, KeyEvent.KEYCODE_PAGE_DOWN); wait()
++                assertEquals("the third turn is the flash (dark $dark): ${panel.requests.drop(n0)}", 1, panel.requests.drop(n0).count { it == UpdateQuality.FLASH })
++                a.finish()
++            } finally { com.bookedos.reader.epd.EpdBridgeBackend.wholeGlass = false; Prefs(ctx).darkMode = false; Prefs(ctx).cleanEvery = 0 }
++        }
++    }
++
+     /**
+      * Dark pages (rolled back 2026-09-25, replaced 2026-09-26): a turn is left to the daemon's settle exactly as in the
+      * light (no per-turn repaint any more); the periodic clean among them is the white flash since 2026-10-09 (it was the

@@ -13,6 +13,8 @@ metadata 65,536 x 3 slots, group qti_dynamic_partitions_b capped at 4,290,772,99
                 dirsync, unlike the Go 7's)
   product_b, system_ext_b   4 MiB empty ext4 placeholders: the vendor fstab lists them as first_stage_mount
                 without nofail, so they exist even though skip_mount.cfg keeps them unmounted (as the Go 7's M3 layout)
+system_b is not marked read-only (2027-01-01): Android mounts it read-only all the same, and only the updater, as root, makes
+it writable while it replaces files. Unmarked, nothing depends on how a kernel treats writes to a map marked read-only.
 Plan P4.3: no odm, no second system, no COW, no virtual A/B flag.
 vbmeta_b: avbtool make_vbmeta_image --flags 2 (verification disabled), padded to the 65,536-byte partition: the
 Go 7's proven way of booting a rebuilt system on an unlocked unit (the vendor fstab mounts system/system_ext/product
@@ -129,7 +131,7 @@ def main(src, out):
     cmd = ["lpmake", "--metadata-size", "65536", "--metadata-slots", "3", "--super-name", "super",
            "--device", f"super:{SUPER_SIZE}:{ALIGN}:{ALIGN_OFF}", "--group", f"{GROUP}:{GROUP_CAP}"]
     for n, p in parts:
-        cmd += ["--partition", f"{n}:readonly:{sizes[n]}:{GROUP}", "--image", f"{n}=/w/{os.path.basename(p)}"]
+        cmd += ["--partition", f"{n}:{'none' if n == 'system_b' else 'readonly'}:{sizes[n]}:{GROUP}", "--image", f"{n}=/w/{os.path.basename(p)}"]
     cmd += ["--output", "/w/super.img"]
     r = docker(cmd, out)
     if r.returncode or not os.path.exists(super_img):
@@ -144,7 +146,7 @@ def main(src, out):
                                               if any(k in l for k in ("Metadata max size", "Metadata slot count", "Header flags"))))
     if flags and "virtual_ab" in flags.group(1):
         print(BAD + "virtual A/B flag set"); return 1
-    ext, cur, inside = {}, None, False
+    ext, cur, inside, attr = {}, None, False, {}
     for l in d.splitlines():
         if l.startswith("Partition table"):
             inside = True; continue
@@ -158,11 +160,17 @@ def main(src, out):
         m = re.match(r"\s*Group:\s*(\S+)", l)
         if m and m.group(1) != GROUP:
             print(BAD + f"{cur} in group {m.group(1)}"); return 1
+        m = re.match(r"\s*Attributes:\s*(\S+)", l)
+        if m:
+            attr[cur] = m.group(1)
         m = re.match(r"\s*(\d+) \.\. (\d+) linear super (\d+)", l)
         if m and cur:
             ext[cur].append((int(m.group(3)), int(m.group(2)) - int(m.group(1)) + 1))
     ok = set(ext) == {n for n, _ in parts}
     print((OK if ok else BAD) + f"slot 1 partitions: {sorted(ext)}")
+    good = [n for n, a in attr.items() if a == "none"] == ["system_b"]
+    print((OK if good else BAD) + f"only system_b can be written by the updater: {attr}")
+    ok &= good
     with open(super_img, "rb") as f:
         for n, p in parts:
             h, got = hashlib.sha256(), 0

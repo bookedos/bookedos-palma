@@ -13,11 +13,14 @@ the policy check, and a search of the finished
 image for this computer's key, its folders, the unit's serial and any private address; anything found stops it.
 
 Out, in downloads/release/palma1-bookedos-VERSION/: system.img, super/ (super.img, vbmeta_b, manifest), payload/ (what the
-installer takes; Boox's vendor files are zeros in it). --no-update-keys: the Palma has no updater yet, the layer removes it.
+installer takes; Boox's vendor files are zeros in it). The updater's public root key and first
+key list come from $BOOKEDOS_KEYS (else ~/BookedOS-keys) and $BOOKEDOS_CHANNEL (else ../bookedos-channel).
 """
-import gzip, hashlib, importlib.util, io, mmap, multiprocessing, os, re, shutil, subprocess, sys, tempfile, zipfile, zlib
+import gzip, hashlib, importlib.util, io, json, mmap, multiprocessing, os, re, shutil, subprocess, sys, tempfile, zipfile, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = f"{ROOT}/tools/public/private-words.txt"
+UPDATE_KEYS = ["--root-key-pub", f"{os.environ.get('BOOKEDOS_KEYS') or os.path.expanduser('~/BookedOS-keys')}/root-1.pub.pem",
+               "--keys-json", f"{os.environ.get('BOOKEDOS_CHANNEL') or os.path.realpath(ROOT + '/../bookedos-channel')}/site/v2/keys.json"]
 BASE, DEBUGFS = f"{ROOT}/downloads/palma-base", "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"
 
 
@@ -121,9 +124,19 @@ def clean(img):
     root = subprocess.run([DEBUGFS, "-R", "stat /adb_keys", img], capture_output=True, text=True).stdout
     if "Inode:" in root and 'Fast link dest: "/product/etc/security/adb_keys"' not in root:       # Android's own link, to a file that is not there
         bad.append("/adb_keys is a file")
-    for p in ("/system/product/etc/security/adb_keys", "/system/etc/bookedos/channel.json", "/system/priv-app/BookedUpdater", "/waveform/eink_waveform.wbf"):
+    for p in ("/system/product/etc/security/adb_keys", "/waveform/eink_waveform.wbf"):
         if "Inode:" in subprocess.run([DEBUGFS, "-R", f"stat {p}", img], capture_output=True, text=True).stdout:
             bad.append(f"{p} is in it")
+    feeds = ["palma1-lineage-stable", "palma1-lineage-beta"]
+    try:
+        ch = json.loads(cat(img, "/system/etc/bookedos/channel.json"))
+        if ch.get("feeds") != feeds or ch.get("default") != feeds[0]:
+            bad.append("the update lists are another model's")
+    except ValueError:
+        bad.append("no update lists")
+    for p in ("/system/priv-app/BookedUpdater/BookedUpdater.apk", "/system/etc/bookedos/keys/root-1.pem", "/system/etc/bookedos/keys.json", "/system/bin/bookedos-earlyguard"):
+        if "Inode:" not in subprocess.run([DEBUGFS, "-R", f"stat {p}", img], capture_output=True, text=True).stdout:
+            bad.append(f"{p} is missing")
     props, conf = cat(img, "/system/build.prop"), cat(img, "/system/etc/booxos/epd.conf.default")
     for want in ("ro.debuggable=0", "ro.adb.secure=1", "persist.vendor.usb.config=adb"):
         if want not in props.splitlines():
@@ -141,7 +154,7 @@ def main(version, build):
         sys.exit(f"{out} is there already: another version, or move it away")
     os.makedirs(out)
     raw = f"{out}/go7-bookedos-{version}-system.img"                    # the base recipe insists on its own file name
-    run(f"{out}/recipe.log", f"{ROOT}/tools/palma_recipe.py", f"{BASE}/lineage-ginkgo-assembled.img", raw, "--release", "--no-update-keys", "--version", version, "--build", build)
+    run(f"{out}/recipe.log", f"{ROOT}/tools/palma_recipe.py", f"{BASE}/lineage-ginkgo-assembled.img", raw, "--release", *UPDATE_KEYS, "--version", version, "--build", build)
     img = f"{out}/system.img"
     run(f"{out}/layer.log", f"{ROOT}/tools/palma_device_layer.py", raw, img)
     os.unlink(raw)

@@ -1,0 +1,339 @@
+diff -U2 -r -x *.new -x *.log a/epdbridge.c b/epdbridge.c
+--- a/epdbridge.c	2026-12-31 06:44:56
++++ b/epdbridge.c	2026-12-31 06:44:56
+@@ -1557,5 +1557,6 @@
+    Settings, E-Ink Settings, the clock, the system dialogs) goes out as one whole-screen GC16 full, the clean, instead of the
+    partial; the shade closing cleans the screen it uncovers. Dark theme has dark_sys for the same. 0: partials as before. */
+-static int cfg_light_sys = 1;
++static int cfg_light_sys = 1; static int auto_quick(void); static int auto_app(void); static int light_sys_now(void);
++static int cfg_app_quiet = 1;   /* key app_quiet (the Palma): an app's clean of a part of the screen, and any dark clean, goes in greys (part_clean_quiet); 0 = each one a full flash */
+ static void icon_refresh_run(void);
+ static int sysui_front = 0;   /* the last window event was SystemUI's (the shade, quick settings, a system dialog) */
+@@ -1639,5 +1640,6 @@
+    every grey itself. Every drive after a clean starts from the driver's record of the panel, which the dark table's marks
+    make differ from the glass: a partial before the clean or a pass after it is what brought the ghost back. */
+-static int cfg_switch_one = 1; static long switch_holds = 0; static double palma_dark_sw = 0; static int palma_dark_due(int wave);
++static int cfg_switch_one = 1; static long switch_holds = 0; static double palma_dark_sw = 0, palma_app_at = 0;   /* palma_app_at: when another app came to the front (light_fg_at also moves when the same one is announced again) */
++static int palma_dark_due(int wave);
+ /* ring_marks (2026-10-18): 0 = the dark ring paints no marks into the frame before a send (the sends, tiers and cleans
+    stay as they are). Before fb_keep the marks reached the driver one send in three (they went into one buffer, the
+@@ -1977,4 +1979,13 @@
+     return file_len >= 16 + (size_t)fw * fh * 4;
+ }
++/* Rows y to y + n - 1 of a panel box w x h, from an upright picture uw pixels wide (uw = h, w rows): the panel's x runs down
++   the picture, its y from the picture's right edge leftward. */
++static void pic_turn(const uint32_t *pic, unsigned uw, unsigned w, unsigned h, unsigned y, unsigned n, uint32_t *out) {
++    for (unsigned i = 0; i < w; i++) { const uint32_t *src = pic + (size_t)i * uw + (h - 1 - y); for (unsigned j = 0; j < n; j++) out[(size_t)j * w + i] = src[-(long)j]; }
++}
++/* The Palma: a clean of a part of the screen. This panel has one full pass and it takes the whole glass whatever box is named
++   (0x700c sends the controller one byte), so a clean asked for a sheet, a row of covers or a list flashed everything. Under
++   six tenths of the screen it goes quiet, in greys, as the change it covers. */
++static int part_clean_quiet(unsigned w, unsigned h, unsigned sw, unsigned sh) { return (unsigned long)w * h * 10 < (unsigned long)sw * sh * 6; }
+ /* light_sys: a finger that landed at panel (sx, sy) began in one of the screen's own gesture zones as the screen is held
+    (rotation r 0 to 3, the panel w x h in portrait, the axes turned as touch_low turns them): the top strip (36dp: the status
+@@ -2891,4 +2902,5 @@
+    TEXT): the nine-tenths rule is for requests the daemon has to paint blind. 0 = the flag is ignored. */
+ static int cfg_app_live = 1;   /* app_live: see ering_fast_at */ static int cfg_ring_picture = 1; static int qreq_pic = 0; static long ring_pics = 0, ring_pic_bad = 0, ring_pic_covered = 0;
++static long part_quiets = 0;   /* the Palma: cleans of a part of the screen that went quiet */
+ static double ring_ms[8];   /* the stages of the last dark send, ms (send_trace): ring paint, ioctl, restore, rows, note; the ring path adds the picture paint-in and page_ref_take */
+ static double ring_pic_sent_at = 0; static unsigned ring_pic_l = 0, ring_pic_t = 0, ring_pic_w = 0, ring_pic_h = 0;   /* the last picture send: its box, for the checks that follow */
+@@ -3191,4 +3203,30 @@
+ /* ring_picture: the app's picture for the request in flight, painted into the plane over the box; 1 when it was, 0 when
+    there is none (the file missing, stale or malformed: the request then takes the compositor's picture as before) */
++/* An app's picture (its epd_page or epd_dry file, [m] of [len] bytes) into the plane over the panel box l,t w x h; 1 when it
++   went in. The Palma (2026-12-31): the app draws upright and names its box upright, and this panel lies on its side (panel
++   x = the user's y, panel y = 823 - the user's x; the box was turned as it was read, ering_tick). The picture was compared
++   with the turned box, never matched and was thrown away: every page of the Reader waited for a screenshot instead, and in
++   the Light theme went out as a full flash. It is turned here, 16 panel rows at a time so the reads stay close together. */
++static int app_pic_in(const unsigned char *m, size_t len, unsigned l, unsigned t, unsigned w, unsigned h) {
++    unsigned ux = IS_PALMA ? (unsigned)SCREEN_H - t - h : l, uy = IS_PALMA ? l : t, uw = IS_PALMA ? h : w, uh = IS_PALMA ? w : h;
++    if (!ring_pic_header_ok(m, len, ux, uy, uw, uh, IS_PALMA ? SCREEN_H : SCREEN_W, IS_PALMA ? SCREEN_W : SCREEN_H)) return 0;
++    if (!fb_map || !fb_writable || !plot_fb() || l + w > fb_w || t + h > fb_h) return 0;
++    static uint32_t *turned = NULL; const unsigned N = 16;
++    if (IS_PALMA && !turned && !(turned = malloc((size_t)SCREEN_W * N * 4))) return 0;
++    const int look_on = IS_PALMA && __atomic_load_n(&look_now, __ATOMIC_ACQUIRE);
++    fb_sync(1, 1);
++    for (unsigned y = 0; y < h; y += N) {
++        unsigned n = h - y < N ? h - y : N;
++        if (IS_PALMA) pic_turn((const uint32_t *)(m + 16), uw, w, h, y, n, turned);
++        for (unsigned j = 0; j < n; j++) {
++            unsigned char *row = fb_map + (size_t)(t + y + j) * fb_pitch + (size_t)l * 4;
++            memcpy(row, IS_PALMA ? (const unsigned char *)(turned + (size_t)j * w) : m + 16 + (size_t)(y + j) * w * 4, (size_t)w * 4);
++            look_row(row, w, look_on);
++        }
++    }
++    cache_flush_inval(fb_map + (size_t)t * fb_pitch, (size_t)h * fb_pitch);
++    fb_sync(0, 1);
++    return 1;
++}
+ /* dry_pic: the app's finished stroke for the dry box, painted into the plane; 1 when it was */
+ static int dry_pic_paint(void) {
+@@ -3199,13 +3237,6 @@
+     unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0); close(fd);
+     if (m == MAP_FAILED) { unlink(path); dry_pic_bad++; return 0; }
+-    int ok = ring_pic_header_ok(m, (size_t)st.st_size, dry_l, dry_t, w, h, SCREEN_W, SCREEN_H) && fb_map && fb_writable && plot_fb()
+-             && (unsigned)dry_l + w <= fb_w && (unsigned)dry_t + h <= fb_h;
+-    if (ok) {
+-        fb_sync(1, 1);
+-        for (unsigned y = 0; y < h; y++) { memcpy(fb_map + (size_t)(dry_t + y) * fb_pitch + (size_t)dry_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4); look_row(fb_map + (size_t)(dry_t + y) * fb_pitch + (size_t)dry_l * 4, w, IS_PALMA && look_now); }
+-        cache_flush_inval(fb_map + (size_t)dry_t * fb_pitch, (size_t)h * fb_pitch);
+-        fb_sync(0, 1);
+-        dry_pics++;
+-    } else dry_pic_bad++;
++    int ok = app_pic_in(m, (size_t)st.st_size, dry_l, dry_t, w, h);
++    if (ok) dry_pics++; else dry_pic_bad++;
+     munmap(m, (size_t)st.st_size);
+     unlink(path);
+@@ -3219,13 +3250,6 @@
+     unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0); close(fd);
+     if (m == MAP_FAILED) { unlink(path); ring_pic_bad++; return 0; }
+-    int ok = ring_pic_header_ok(m, (size_t)st.st_size, qreq_l, qreq_t, w, h, SCREEN_W, SCREEN_H) && fb_map && fb_writable && plot_fb()
+-             && (unsigned)qreq_l + w <= fb_w && (unsigned)qreq_t + h <= fb_h;
+-    if (ok) {
+-        fb_sync(1, 1);
+-        for (unsigned y = 0; y < h; y++) { memcpy(fb_map + (size_t)(qreq_t + y) * fb_pitch + (size_t)qreq_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4); look_row(fb_map + (size_t)(qreq_t + y) * fb_pitch + (size_t)qreq_l * 4, w, IS_PALMA && look_now); }
+-        cache_flush_inval(fb_map + (size_t)qreq_t * fb_pitch, (size_t)h * fb_pitch);
+-        fb_sync(0, 1);
+-        ring_pics++;
+-    } else ring_pic_bad++;
++    int ok = app_pic_in(m, (size_t)st.st_size, qreq_l, qreq_t, w, h);
++    if (ok) ring_pics++; else ring_pic_bad++;
+     munmap(m, (size_t)st.st_size);
+     unlink(path);   /* read once: a file that stays would be written back to the flash */
+@@ -3245,12 +3269,5 @@
+     unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0); close(fd);
+     if (m == MAP_FAILED) { unlink(path); return 0; }
+-    int ok = ring_pic_header_ok(m, (size_t)st.st_size, l, tp, w, h, SCREEN_W, SCREEN_H) && fb_map && fb_writable && plot_fb()
+-             && l + w <= fb_w && tp + h <= fb_h;
+-    if (ok) {
+-        fb_sync(1, 1);
+-        for (unsigned y = 0; y < h; y++) { memcpy(fb_map + (size_t)(tp + y) * fb_pitch + (size_t)l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4); look_row(fb_map + (size_t)(tp + y) * fb_pitch + (size_t)l * 4, w, IS_PALMA && look_now); }
+-        cache_flush_inval(fb_map + (size_t)tp * fb_pitch, (size_t)h * fb_pitch);
+-        fb_sync(0, 1);
+-    }
++    int ok = app_pic_in(m, (size_t)st.st_size, l, tp, w, h);
+     munmap(m, (size_t)st.st_size);
+     unlink(path);
+@@ -3351,5 +3368,6 @@
+     if (t < hold_until && !through) return;
+     unsigned l = qreq_l, tp = qreq_t, w = qreq_r - qreq_l + 1, h = qreq_b - qreq_t + 1;
+-    int full = qreq_full || (!qreq_pic && w >= SCREEN_W * 9 / 10 && h >= SCREEN_H * 9 / 10 && qreq_wave == WAVE_GC16);   /* ring_picture: the app's TEXT stays a partial */
++    if (IS_PALMA && cfg_app_quiet && qreq_full && !live_mode && selfclean_pkg(fg_pkg) /* the notes app keeps its own: a grey pass leaves its ink's residue */ && part_clean_quiet(w, h, SCREEN_W, SCREEN_H)) { qreq_full = 0; qreq_reset = 0; part_quiets++; if (cfg_send_trace) fprintf(stderr, "epdbridge: %s asked a clean of %u,%u %ux%u: greys, no flash\n", fg_pkg, l, tp, w, h); }
++    int full = qreq_full || (!(IS_PALMA && cfg_app_quiet && selfclean_pkg(fg_pkg)) && !qreq_pic && w >= SCREEN_W * 9 / 10 && h >= SCREEN_H * 9 / 10 && qreq_wave == WAVE_GC16);   /* ring_picture: the app's TEXT stays a partial; on the Palma always in the reader (a page turn asked quiet is never a flash) */
+     /* Residue lives only where a two-tone waveform drove the glass since the last full-mode pass
+        (gx box). A partial GC16 over an erase drives nothing there: the pixels the erase drove white
+@@ -3420,5 +3438,5 @@
+             if (qreq_pic) { ring_pic_sent_at = now(); ring_pic_l = l; ring_pic_t = tp; ring_pic_w = w; ring_pic_h = h; }
+         }
+-        if (cfg_app_second && full && (wave == 0 || wave == (cfg_wave_big > 0 ? cfg_wave_big : WAVE_DEEP_GC)) && !last_send_dark && !qreq_steady && (selfclean_pkg(fg_pkg) || owned_pkg(fg_pkg))) { app2_l = l; app2_t = tp; app2_w = w; app2_h = h; app2_at = t + (wave == 0 ? 1.15 : cfg_second_fast ? 0.3 : wave_ms(wave) / 1000.0 + 0.15); if (wave == 0 && busy_until < t + 1.0) busy_until = t + 1.0; }   /* app_second: once the deep pass has been driven (45 frames), never on top of it */
++        if (cfg_app_second && !(IS_PALMA && cfg_app_quiet && selfclean_pkg(fg_pkg)) /* its deep pass is this very pass: a second one was only a second flash */ && full && (wave == 0 || wave == (cfg_wave_big > 0 ? cfg_wave_big : WAVE_DEEP_GC)) && !last_send_dark && !qreq_steady && (selfclean_pkg(fg_pkg) || owned_pkg(fg_pkg))) { app2_l = l; app2_t = tp; app2_w = w; app2_h = h; app2_at = t + (wave == 0 ? 1.15 : cfg_second_fast ? 0.3 : wave_ms(wave) / 1000.0 + 0.15); if (wave == 0 && busy_until < t + 1.0) busy_until = t + 1.0; }   /* app_second: once the deep pass has been driven (45 frames), never on top of it */
+         fprintf(stderr, "epdbridge: app quality update wave=%d full=%d %u,%u %ux%u after %.0f ms (frame %d, plane %s)%s; picture %.1f ms, page_ref %.1f ms\n", wave, full, l, tp, w, h, (t - qreq_at) * 1000, qreq_frame, !qreq_hashed ? "unmapped" : changed ? "changed" : "unchanged, at the cap", bypass ? ", through the page hold" : "", ring_ms[5], ring_ms[6]); ring_ms[5] = ring_ms[6] = 0; if (cfg_send_trace) { fprintf(stderr, "epdbridge: app quality update waits: busy_until %.0f driver %.0f (slow_until %+.0f) ms\n", qg_busy > qreq_at ? (qg_busy - qreq_at) * 1000 : -1.0, qg_drv > qreq_at ? (qg_drv - qreq_at) * 1000 : -1.0, qg_drv > qreq_at ? (qg_slow - qg_drv) * 1000 : 0.0); qg_busy = qg_drv = 0; }
+         if (!full) busy_until = t + wave_gate(wave) * ((long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.5 : 1.0);
+@@ -4667,6 +4685,11 @@
+    part of today's dark handling. */
+ static int stock_finder(void) { return IS_PALMA && fg_mode == MODE_LIVE && stock_rule(fg_pkg) == STOCK_UNSET && strcmp(stock_tmp_pkg, fg_pkg) != 0; }   /* the camera's finder keeps its own treatment unless the camera itself was given a mode */
++/* Does the dark treatment keep the window from Boox's modes and our Auto? Not on the Palma (2026-12-31: Auto was slow in
++   Dark): that treatment is built on a dark-mode waveform this panel does not have, so in the Dark theme HD, Regal, Speed
++   and Auto all fell back to a slow repaint with a flash. Boox itself uses one treatment for both themes. Key dark_stock, 0 = as before. */
++static int cfg_dark_stock = 1;
++static int dark_keeps_own(void) { return !(IS_PALMA && cfg_dark_stock) && (sys_dark_on() || stock_dark_page || dark_page_mode); }
+ static int stock_active(void) {
+-    return !stock_finder() && !cfg_refresh_experimental && stock_cur < STOCK_FAST && !in_keyguard && !own_ui && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !sys_dark_on() && cur_dark <= 0 && !cur_invert && !stock_dark_page && !dark_page_mode;
++    return !stock_finder() && !cfg_refresh_experimental && stock_cur < STOCK_FAST && !in_keyguard && !own_ui && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && cur_dark <= 0 && !cur_invert && !dark_keeps_own();
+ }
+ /* Our Fast or Auto, chosen for the app in front under the stock profile (2026-12-15): the mode and the goal the experimental
+@@ -4697,6 +4720,14 @@
+ static int auto_scope(void) {
+     return IS_PALMA && cfg_auto_scroll && stock_ours() && (stock_cur == STOCK_AUTO || stock_cur == STOCK_FAST) && front_reading() == 0 && !own_ui && !shade_open
+-        && !drag_settle_fg && !sys_dark_on() && !cur_invert && !stock_dark_page && !dark_page_mode;
++        && !drag_settle_fg && !cur_invert && !dark_keeps_own();
+ }
++/* Auto on the Palma paints everything else that changes as Boox's HD does too: once, in greys, 20 ms after it is still or 400 ms
++   after it began, and never with a flash of its own at a new screen. Its one flash is counted (auto_every: scrolls and changes of
++   app) and waits for the page to be left alone. Key auto_quick, 0 = as before 2026-12-31. */
++static int cfg_auto_quick = 1;
++static int auto_quick(void) { return cfg_auto_quick && stock_cur == STOCK_AUTO && auto_scope(); }
++/* The app in front has our Auto, whatever is over it (the shade, a drag): its switch keeps to Auto's one counted clean */
++static int auto_app(void) { return IS_PALMA && cfg_auto_quick && cfg_auto_scroll && stock_ours() && stock_cur == STOCK_AUTO && front_reading() == 0 && !dark_keeps_own(); }
++static int light_sys_now(void) { return cfg_light_sys && !auto_quick(); }   /* the Light theme's flash at a new screen */
+ static int front_mode(void) { return stock_ours_mode(fg_mode); }   /* the mode in force for the window in front */
+ /* The stock profile's values for the experimental refresh behaviours (R2.1, R4.12). In force only while the stock profile
+@@ -5100,4 +5131,7 @@
+         else if (!strcmp(k, "auto_scroll")) cfg_auto_scroll = atoi(v) != 0;
+         else if (!strcmp(k, "auto_wave")) cfg_auto_wave = atoi(v) == 1 ? 1 : 2;
++        else if (!strcmp(k, "auto_quick")) cfg_auto_quick = atoi(v) != 0;
++        else if (!strcmp(k, "dark_stock")) cfg_dark_stock = atoi(v) != 0;
++        else if (!strcmp(k, "app_quiet")) cfg_app_quiet = atoi(v) != 0;
+         else if (!strcmp(k, "auto_every")) { cfg_auto_every = atoi(v); if (cfg_auto_every < 0) cfg_auto_every = 0; }
+         else if (!strcmp(k, "live_gate_ms")) { live_gate_ms = atoi(v); if (live_gate_ms < 40) live_gate_ms = 40; if (live_gate_ms > 500) live_gate_ms = 500; }   /* floor: A2 itself takes about 103 ms a pass */
+@@ -5255,5 +5289,5 @@
+     n_enh_rules = 0; enh_default = ENH_OFF; enh_invert_default = 0; enh_gray_pct = 12; enh_dark_default = 0;
+     stock_forced = 0; stock_regal16 = 0; cfg_refresh_experimental = 0; cfg_stock_system = STOCK_HD; cfg_stock_other = STOCK_SPEED; cfg_stock_gc_taps = 20; cfg_stock_drag_speed = 1; n_stock_rules = 0;   /* removed keys: stock and its defaults */
+-    cfg_stock_turbo = 5; cfg_stock_gate_ms = 20; cfg_auto_scroll = 1; cfg_auto_rest_ms = 1000; cfg_auto_wave = 2; cfg_auto_every = 10; cfg_stock_fast = 1; cfg_stock_drive = 1; cfg_stock_variant = 4; cfg_stock_variant_speed = 3; cfg_finder_fast = 1; cfg_stock_contrast = 125; cfg_stock_white = 235; cfg_stock_contrast_sys = 300; cfg_stock_white_sys = 150; cfg_stock_filter = 10; cfg_stock_filter_level = 128; __atomic_store_n(&palma_filter_sent, 0, __ATOMIC_RELEASE);
++    cfg_stock_turbo = 5; cfg_stock_gate_ms = 20; cfg_auto_scroll = 1; cfg_auto_rest_ms = 1000; cfg_auto_wave = 2; cfg_auto_every = 10; cfg_auto_quick = 1; cfg_dark_stock = 1; cfg_app_quiet = 1; cfg_stock_fast = 1; cfg_stock_drive = 1; cfg_stock_variant = 4; cfg_stock_variant_speed = 3; cfg_finder_fast = 1; cfg_stock_contrast = 125; cfg_stock_white = 235; cfg_stock_contrast_sys = 300; cfg_stock_white_sys = 150; cfg_stock_filter = 10; cfg_stock_filter_level = 128; __atomic_store_n(&palma_filter_sent, 0, __ATOMIC_RELEASE);
+     if (IS_PALMA) { cfg_stock_system = STOCK_AUTO; cfg_stock_other = STOCK_AUTO; stock_regal16 = 1; }   /* the Palma: Auto unless the file says otherwise; its panel has the separate Regal waveform (kernel table, STOCK-REFRESH.md) */
+     conf_manual = 0; if (path) parse_conf(path);
+@@ -5827,5 +5861,5 @@
+         {   /* light_sys: SystemUI's window in front (the shade, quick settings); its going cleans the screen under it */
+             int su = !strcmp(pkg, "com.android.systemui") && strncmp(cls, "keyguard=", 9);
+-            if (sysui_front && !su && !ime_pkg && cfg_light_sys && !night_theme_now() && !in_keyguard && !selfclean_pkg(pkg) && !owned_pkg(pkg)) { switch_full_next = 1; if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: light_sys: the shade went: the next settled paint cleans\n"); }
++            if (sysui_front && !su && !ime_pkg && light_sys_now() && !night_theme_now() && !in_keyguard && !selfclean_pkg(pkg) && !owned_pkg(pkg)) { switch_full_next = 1; if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: light_sys: the shade went: the next settled paint cleans\n"); }
+             if (!ime_pkg) sysui_front = su;
+         }
+@@ -5864,7 +5898,9 @@
+         if (strcmp(pkg, fg_pkg) != 0 || m != fg_mode) {
+             if (fg_mode == MODE_LIVE && m != MODE_LIVE && !in_keyguard && !stock_pinned) want_clean = 1;   /* the finder's A2 residue: one clean on leaving it (under stock the rule was never in force) */
+-            if (fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && !in_keyguard && (clean_on_switch == 2 || ((clean_on_switch == 1 || stock_leaves_ours(pkg)) && a2_ghost))) want_clean = 1;
++            if (fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && !in_keyguard && (clean_on_switch == 2 || ((clean_on_switch == 1 || stock_leaves_ours(pkg)) && a2_ghost && !auto_app()))) want_clean = 1;
+             if (!strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg) != 0 && !(cfg_wake_clean && screen_off)) late_full_at = now() + 1.0;   /* leaving our page: the status and nav bars slide back in over ~0.65 s after the app's first paint */
+             if (strcmp(fg_pkg, "com.bookedos.epdsettings") && !strcmp(pkg, "com.bookedos.epdsettings")) switch_full_next = 1;   /* arriving on one of our pages: its first settled paint clears whatever was on the glass */
++            if (strcmp(pkg, fg_pkg)) palma_app_at = now();
++            if (fg_pkg[0] && strcmp(pkg, fg_pkg) && auto_app()) auto_scrolls++;   /* a change of app counts toward Auto's clean as a scroll does */
+             int from_ours = IS_PALMA && !strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg);
+             snprintf(fg_pkg, sizeof fg_pkg, "%s", pkg); fg_mode = m; owned_apply(); apply_mode(m); eng_on_fg(now(), pkg); switch_quiet_until = now() + switch_quiet_ms / 1000.0;
+@@ -7037,6 +7073,7 @@
+     if (strcmp(pkg, fg_pkg) != 0 || m != fg_mode) {
+         if (fg_mode == MODE_LIVE && m != MODE_LIVE && !in_keyguard && !stock_pinned) want_clean = 1;   /* the finder's A2 residue: one clean on leaving it (under stock the rule was never in force) */
+-        if (!keyguard && !in_keyguard && fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && (clean_on_switch == 2 || ((clean_on_switch == 1 || stock_leaves_ours(pkg)) && a2_ghost))) want_clean = 1;
++        if (!keyguard && !in_keyguard && fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && (clean_on_switch == 2 || ((clean_on_switch == 1 || stock_leaves_ours(pkg)) && a2_ghost && !auto_app()))) want_clean = 1;
+         if (!strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg) != 0 && !(cfg_wake_clean && screen_off)) late_full_at = now() + 1.0;
++        if (strcmp(pkg, fg_pkg)) { palma_app_at = now(); if (fg_pkg[0] && !keyguard && !in_keyguard && auto_app()) auto_scrolls++; }
+         snprintf(fg_pkg, sizeof fg_pkg, "%s", pkg); fg_mode = m; owned_apply(); apply_mode(m); eng_on_fg(now(), pkg); switch_quiet_until = now() + switch_quiet_ms / 1000.0;
+         fprintf(stderr, "epdbridge: foreground %s -> %s\n", pkg, mode_names[m]); light_fg_at = now(); type_down_low = 0; type_prev_at = 0; type_owed = 0; type_plain_du = 0; kb_owed = 0; td_owed = 0;   /* a new app: not typing; the old field's cleanup, keys' band and deferred page are moot (the switch has its own clean; a late keys' DU drew a second full clean, 2026-10-26) */
+@@ -7999,5 +8036,5 @@
+     PS_L("worker_updates", uq_done); PS_L("worker_merged", uq_merged); PS_L("worker_dropped", uq_dropped);
+     PS_0("last_ms", uq_last_ms); PS_0("worst_ms", uq_worst_ms); PS_D("drv_busy_holds", drv_busy_holds); PS_D("vfy_cuts", vfy_cuts); PS_D("vfy_repairs", vfy_repairs); PS_L("sc_sends", sc_sends); PS_L("sc_tailcuts", sc_tailcuts); PS_L("tapchecks", tapchecks); PS_L("tapcheck_hits", tapcheck_hits); PS_L("tapcheck_covered", tapcheck_covered); PS_L("sc_flagged", sc_flagged); PS_L("sc_noop", sc_noop); PS_L("sc_cuts", sc_cuts); PS_L("sc_resends", sc_resends); PS_L("sc_resend_cut", sc_resend_cut); PS_L("sc_dropped", sc_dropped); PS_L("sc_driven_full", sc_driven_full); PS_L("full_absorbs", full_absorbs); PS_L("second_reuses", second_reuses); PS_L("tier0", tier_counts[0]); PS_L("tier1", tier_counts[1]); PS_L("tier2", tier_counts[2]); PS_L("pre_wipes", pre_wipes); PS_L("box_flashes", box_flashes); PS_L("changed_flashes", changed_flashes); PS_L("ink_resets", ink_resets); PS_L("ink_late", ink_late); PS_L("ink_fasts", ink_fasts); PS_L("light_fasts", light_fasts); PS_L("deep_cuts", deep_cuts); PS_L("shade_fixes", shade_fixes); PS_L("app_tier0", app_tiers[0]); PS_L("app_tier1", app_tiers[1]); PS_L("app_tier2", app_tiers[2]); PS_L("dark_tier0", dark_tier_counts[0]); PS_L("dark_tier2", dark_tier_counts[2]); PS_L("dark_boxed", dark_boxed); PS_L("dark_fasts", dark_fasts); PS_L("dark_checks", dark_checks); PS_L("dark_wipes", dark_wipes); PS_L("dark_gates", dark_gates); PS_L("smart_shorts", smart_shorts); PS_L("smart_passes", smart_passes); PS_L("smart_defers", smart_defers); PS_L("inval_skips", inval_skips); PS_L("rsync_skips", rsync_skips); PS_L("early_joins", early_joins); PS_L("dark_earlies", dark_earlies); PS_L("dark_early_cleans", dark_early_cleans); PS_L("dark_early_flips", dark_early_flips); PS_L("light_earlies", light_earlies); PS_L("light_early_cleans", light_early_cleans); PS_L("dark_tails", dark_tails); PS_L("smart_drops", smart_drops); PS_L("light_capped", light_capped); PS_L("ink_capped", ink_capped); PS_L("ink_risk_px", ink_risk_px); PS_D("stalls", stall_count);
+-    PS_L("screencaps", __atomic_load_n(&screencaps, __ATOMIC_RELAXED)); PS_L("own_call_skips", own_call_skips); PS_L("sc_paints", sc_paints); PS_L("sc_paint_px", sc_paint_px); PS_L("qcap_used", qcap_used); PS_L("qcap_paints", qcap_paints); PS_D("fb_inval", cfg_fb_inval); PS_D("own_cap", cfg_own_cap); PS_D("fb_keep", cfg_fb_keep); PS_L("fb_keeps", fb_keeps); PS_D("plane_trust", cfg_plane_trust); PS_L("trust_skips", trust_skips); PS_D("dark_switch_deep", cfg_dark_switch_deep); PS_L("dark_switch_deeps", dark_switch_deeps); PS_D("ring_pick", cfg_ring_pick); PS_D("fling_du", cfg_fling_du); PS_D("fling_du_ms", cfg_fling_du_ms); PS_D("fling_wave", cfg_fling_wave); PS_D("switch_one", cfg_switch_one); PS_D("sys_greys", cfg_sys_greys); PS_L("sys_grey_passes", sys_grey_passes); PS_D("vblank_on", cfg_vblank_on); PS_L("vblank_writes", vblank_writes); PS_D("sleep_fast", cfg_sleep_fast); PS_D("sleep_fast_s", cfg_sleep_fast_s); PS_L("fast_entries", fast_entries); PS_L("fast_audio_holds", fast_audio_holds); PS_D("touch_sleep", cfg_touch_sleep); PS_L("touch_sleeps", touch_sleeps); PS_D("tp_wake", cfg_tp_wake); PS_L("tp_wakes", tp_wakes); PS_D("launcher_drag", cfg_launcher_drag); PS_L("launcher_drags", launcher_drags); PS_D("vol_wake", cfg_vol_wake); PS_L("vol_sleeps", vol_sleeps); PS_D("vol_asleep", cfg_vol_asleep); PS_L("vol_asleep_drops", vol_asleep_drops); PS_D("gms_doze", cfg_gms_doze); PS_D("ring_marks", cfg_ring_marks); PS_L("switch_holds", switch_holds); PS_D("dark_up_req", cfg_dark_up_req); PS_L("fling_dus", fling_dus); PS_L("fling_cleans", fling_cleans); PS_D("caret_skip", cfg_caret_skip); PS_L("caret_skips", caret_skips); PS_D("type_wave", cfg_type_wave); PS_L("type_dus", type_dus); PS_L("type_cleans", type_cleans); PS_D("type_line", cfg_type_line); PS_D("type_y1", cfg_type_y1); PS_D("type_split", cfg_type_split); PS_L("type_y1_paints", type_y1_paints); PS_L("type_y1_skips", type_y1_skips); PS_L("type_swipes", type_swipes); PS_D("coord", cfg_coord); PS_L("coord_submits", coord_c.submits); PS_L("coord_waits", coord_waits); PS_0("coord_wait_ms", coord_wait_total * 1000); PS_L("coord_done_frames", coord_c.done_frames); PS_L("coord_done_deadline", coord_c.done_deadline); PS_L("coord_done_noop", coord_c.done_noop); PS_L("coord_done_idle", coord_c.done_idle); PS_L("coord_cohorts", coord_c.cohorts); PS_0("typing_wait_ledger_ms", tw_ledger * 1000); PS_0("typing_wait_busy_ms", tw_busy * 1000); PS_0("typing_wait_debounce_ms", tw_debounce * 1000); PS_0("typing_wait_region_ms", tw_region * 1000); PS_L("typing_wait_region_n", tw_region_n); PS_L("coord_resets", coord_c.resets); PS_L("coord_evicted", coord_c.evicted); PS_PUT("%s=%s\n", "editing", ed_names[ed_s.st]); PS_L("editing_transitions", ed_s.transitions); PS_D("type_quiet_ms", cfg_type_quiet_ms); PS_L("caret_noops", caret_noops); PS_L("kb_paints", kb_paints); PS_L("kb_stale", kb_stale_tmp); PS_D("kb_top", kb_top); PS_L("type_line_paints", type_line_paints); PS_L("type_line_defers", type_line_defers); PS_L("type_line_flushes", type_line_flushes); PS_L("light_after_du_fulls", light_after_du_fulls);
++    PS_L("screencaps", __atomic_load_n(&screencaps, __ATOMIC_RELAXED)); PS_L("own_call_skips", own_call_skips); PS_L("sc_paints", sc_paints); PS_L("sc_paint_px", sc_paint_px); PS_L("qcap_used", qcap_used); PS_L("part_quiets", part_quiets); PS_L("qcap_paints", qcap_paints); PS_D("fb_inval", cfg_fb_inval); PS_D("own_cap", cfg_own_cap); PS_D("fb_keep", cfg_fb_keep); PS_L("fb_keeps", fb_keeps); PS_D("plane_trust", cfg_plane_trust); PS_L("trust_skips", trust_skips); PS_D("dark_switch_deep", cfg_dark_switch_deep); PS_L("dark_switch_deeps", dark_switch_deeps); PS_D("ring_pick", cfg_ring_pick); PS_D("fling_du", cfg_fling_du); PS_D("fling_du_ms", cfg_fling_du_ms); PS_D("fling_wave", cfg_fling_wave); PS_D("switch_one", cfg_switch_one); PS_D("sys_greys", cfg_sys_greys); PS_L("sys_grey_passes", sys_grey_passes); PS_D("vblank_on", cfg_vblank_on); PS_L("vblank_writes", vblank_writes); PS_D("sleep_fast", cfg_sleep_fast); PS_D("sleep_fast_s", cfg_sleep_fast_s); PS_L("fast_entries", fast_entries); PS_L("fast_audio_holds", fast_audio_holds); PS_D("touch_sleep", cfg_touch_sleep); PS_L("touch_sleeps", touch_sleeps); PS_D("tp_wake", cfg_tp_wake); PS_L("tp_wakes", tp_wakes); PS_D("launcher_drag", cfg_launcher_drag); PS_L("launcher_drags", launcher_drags); PS_D("vol_wake", cfg_vol_wake); PS_L("vol_sleeps", vol_sleeps); PS_D("vol_asleep", cfg_vol_asleep); PS_L("vol_asleep_drops", vol_asleep_drops); PS_D("gms_doze", cfg_gms_doze); PS_D("ring_marks", cfg_ring_marks); PS_L("switch_holds", switch_holds); PS_D("dark_up_req", cfg_dark_up_req); PS_L("fling_dus", fling_dus); PS_L("fling_cleans", fling_cleans); PS_D("caret_skip", cfg_caret_skip); PS_L("caret_skips", caret_skips); PS_D("type_wave", cfg_type_wave); PS_L("type_dus", type_dus); PS_L("type_cleans", type_cleans); PS_D("type_line", cfg_type_line); PS_D("type_y1", cfg_type_y1); PS_D("type_split", cfg_type_split); PS_L("type_y1_paints", type_y1_paints); PS_L("type_y1_skips", type_y1_skips); PS_L("type_swipes", type_swipes); PS_D("coord", cfg_coord); PS_L("coord_submits", coord_c.submits); PS_L("coord_waits", coord_waits); PS_0("coord_wait_ms", coord_wait_total * 1000); PS_L("coord_done_frames", coord_c.done_frames); PS_L("coord_done_deadline", coord_c.done_deadline); PS_L("coord_done_noop", coord_c.done_noop); PS_L("coord_done_idle", coord_c.done_idle); PS_L("coord_cohorts", coord_c.cohorts); PS_0("typing_wait_ledger_ms", tw_ledger * 1000); PS_0("typing_wait_busy_ms", tw_busy * 1000); PS_0("typing_wait_debounce_ms", tw_debounce * 1000); PS_0("typing_wait_region_ms", tw_region * 1000); PS_L("typing_wait_region_n", tw_region_n); PS_L("coord_resets", coord_c.resets); PS_L("coord_evicted", coord_c.evicted); PS_PUT("%s=%s\n", "editing", ed_names[ed_s.st]); PS_L("editing_transitions", ed_s.transitions); PS_D("type_quiet_ms", cfg_type_quiet_ms); PS_L("caret_noops", caret_noops); PS_L("kb_paints", kb_paints); PS_L("kb_stale", kb_stale_tmp); PS_D("kb_top", kb_top); PS_L("type_line_paints", type_line_paints); PS_L("type_line_defers", type_line_defers); PS_L("type_line_flushes", type_line_flushes); PS_L("light_after_du_fulls", light_after_du_fulls);
+     { pthread_mutex_lock(&eng_m); int wx = 0, wy = 0; float gs = eng_ghost_score(&eng_g, &wx, &wy); unsigned ptot = 0; enum eng_act dom = eng_prof ? eng_profile_dominant(eng_prof, &ptot) : ACT_IDLE;
+       PS_PUT("%s=%s\n", "engine_mode", eng_mode_names[cfg_engine_mode & 3]); PS_PUT("%s=%s\n", "engine_goal", eng_goal_names[cfg_engine_goal & 3]);
+@@ -8353,5 +8390,5 @@
+     double t0 = now();
+     if (t0 < busy_until) return -2;             /* caller retries on a later tick */
+-    if (!full && bands > 1 && !auto_live_sending && !(regions && (rw < SCREEN_W || rh < SCREEN_H))) {
++    if (!full && bands > 1 && !auto_quick() && !auto_live_sending && !(regions && (rw < SCREEN_W || rh < SCREEN_H))) {
+         /* strips: the driver diffs each strip against what the panel shows and finishes
+            unchanged strips at once, so only the strips with new pixels cost frames */
+@@ -8397,5 +8434,6 @@
+         if (IS_PALMA && (PANEL_ROT & 1)) {   /* the Palma in portrait: the user's horizontal strips run along the panel's x */
+             unsigned sw = (SCREEN_W + bands - 1) / bands;
+-            for (int b = 0; b < bands; b++) { unsigned lft = b * sw, ww = lft + sw > (unsigned)SCREEN_W ? SCREEN_W - lft : sw; int rr = refresh_rect(wave, 0, lft, 0, ww, SCREEN_H); if (rr < 0) r = rr; }
++            if (cfg_app_quiet) sw = SCREEN_W;   /* one update: this panel's controller is told nothing of a box, so eight strips were the same whole-screen command eight times over */
++            for (unsigned lft = 0; lft < (unsigned)SCREEN_W; lft += sw) { unsigned ww = lft + sw > (unsigned)SCREEN_W ? SCREEN_W - lft : sw; int rr = refresh_rect(wave, 0, lft, 0, ww, SCREEN_H); if (rr < 0) r = rr; }
+         } else
+         for (int b = 0; b < bands; b++) { unsigned top = b * h, hh = top + h > SCREEN_H ? SCREEN_H - top : h; int rr = refresh_rect(wave, 0, 0, top, SCREEN_W, hh); if (rr < 0) r = rr; }
+@@ -8456,5 +8494,5 @@
+     if (cfg_light_one_deep && light_second_at > 0) return 0;   /* light_one_deep: the pending second pass carries this change */
+     if (clean_manual || live_mode) return 0;   /* the live finder: a big change is the picture moving, not a new screen (camera plan) */
+-    return cfg_light_sys && !suw_quiet() && !wipe_owed && !ink_owed && !switch_full_next && !night_theme_now() && !in_keyguard && !keys && !t_down && !pen_down &&
++    return light_sys_now() && !suw_quiet() && !wipe_owed && !ink_owed && !switch_full_next && !night_theme_now() && !in_keyguard && !keys && !t_down && !pen_down &&
+         light_scope_now(t) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && light_big(w, h, SCREEN_W, SCREEN_H) && t - light_sys_at > 1.0;
+ }
+@@ -8525,5 +8563,5 @@
+ static int detect_merge(void);
+ static int pre_wipe_ok(void) {
+-    return !clean_manual && cfg_pre_wipe && !cfg_light_early && cfg_light_sys && glass_ok && light_ref_ok && light_dark_px >= cfg_wipe_min && !night_theme_now() && !in_keyguard && !own_ui && !wipe_owed &&
++    return !clean_manual && cfg_pre_wipe && !cfg_light_early && light_sys_now() && glass_ok && light_ref_ok && light_dark_px >= cfg_wipe_min && !night_theme_now() && !in_keyguard && !own_ui && !wipe_owed &&
+         light_scope_now(now()) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && !secure_guard_on();
+ }
+@@ -8550,5 +8588,5 @@
+    the system's own screens by day is light_sys's clean, the same two passes as the drawer's, not one GC16 full */
+ static int light_switch_ok(void) {
+-    return cfg_light_sys && !night_theme_now() && !in_keyguard && !pen_down && light_scope() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
++    return light_sys_now() && !night_theme_now() && !in_keyguard && !pen_down && light_scope() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
+ }
+ /* light_quiet: how long the app must have been still before its new screen is cleaned: two and a half of its own frame
+@@ -8557,5 +8595,5 @@
+     return cfg_flash_changed == 2 && !ink_owed && light_sys_at > 0 && t - light_sys_at < 2.5 && !t_down && !pen_down && !night_theme_now() && !in_keyguard && glass_ok && light_scope() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
+ }
+-static int dark_settle_ms(void) { int m = night_theme_now() && cfg_dark_fast && !own_ui && !owned_pkg(fg_pkg) && !in_keyguard && cfg_dark_settle_ms > 0 && cfg_dark_settle_ms < settle_ms ? cfg_dark_settle_ms : settle_ms; if (cfg_smart_wait && !own_ui && !owned_pkg(fg_pkg) && !PLOTTER_OWNS) { int g = (int)(burst_gap_quiet(m / 1000.0) * 1000); if (g < m) { smart_shorts++; m = g; } } return m; }
++static int dark_settle_ms(void) { if (auto_quick()) return STOCK_QUIET_MS; int m = night_theme_now() && cfg_dark_fast && !own_ui && !owned_pkg(fg_pkg) && !in_keyguard && cfg_dark_settle_ms > 0 && cfg_dark_settle_ms < settle_ms ? cfg_dark_settle_ms : settle_ms; if (cfg_smart_wait && !own_ui && !owned_pkg(fg_pkg) && !PLOTTER_OWNS) { int g = (int)(burst_gap_quiet(m / 1000.0) * 1000); if (g < m) { smart_shorts++; m = g; } } return m; }
+ static double light_quiet(void) {
+     if (burst < 3 || last_frame <= burst_t0) return LIGHT_QUIET_S;
+@@ -10354,8 +10392,9 @@
+ static int panel_front(void) { return IS_PALMA && own_ui && !strcmp(enh_fg_pkg, "com.bookedos.epdsettings") && strstr(enh_fg_cls, "QuickPanelActivity") != NULL; }
+ static int light_early_ok(void) {
+-    return !clean_manual && cfg_light_early && cfg_light_sys && !suw_quiet() && (!night_theme_now() || panel_front()) && !keys_tap() && !in_keyguard && (!own_ui || panel_front()) && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
++    return !clean_manual && cfg_light_early && light_sys_now() && !suw_quiet() && (!night_theme_now() || panel_front()) && !keys_tap() && !in_keyguard && (!own_ui || panel_front()) && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
+         !secure_guard_on() && !pen_down && !screen_off && !sleeping && !wipe_owed && light_second_at == 0 && !ink_owed;
+ }
+ static void light_early_try(double t) {
++    if (auto_app() && !panel_front()) { dark_early_until = 0; return; }   /* the app the tap opened has our Auto: painted once, in greys */
+     if (t > dark_early_until) { dark_early_until = 0; return; }
+     int panel = panel_front();
+@@ -10652,7 +10691,11 @@
+                status node, so every dark clean fell to the three passes below, which paint the black areas grey, wait for a driver
+                they cannot see and give up after two tries: a grey screen for a second on every switch of app, the app's own picture
+-               held until then (switch_one). Here the clean is what the light theme's is: one GC16 full of the box. */
++               held until then (switch_one). */
+             int whole = dc_w >= (unsigned)SCREEN_W && dc_h >= (unsigned)SCREEN_H;
+-            int rr = refresh_rect(WAVE_GC16, 1, dc_x, dc_y, dc_w, dc_h);
++            /* In greys since 2026-12-31 (too many flashes): the apps ask this clean for every bar, sheet, list and
++               return because on the panel it was made for it does not flash. A flash asked by name (Auto Clean Screen's count,
++               Flash the screen) is another request and stays one. */
++            int part = cfg_app_quiet && !owned_pkg(fg_pkg); if (part) part_quiets++;
++            int rr = refresh_rect(WAVE_GC16, !part, dc_x, dc_y, dc_w, dc_h);
+             if (rr != 0) {   /* refused: kept, as the clean above keeps its box */
+                 if (dc_retries < 3) { dc_retries++; dc_l = (int)dc_x; dc_t = (int)dc_y; dc_r = (int)r - 1; dc_b = (int)b - 1; dc_now = 1; busy_until = t + 0.15; } else dc_retries = 0;
+@@ -10661,10 +10704,10 @@
+             dc_retries = 0; dc_try0 = 0; dc_now = 0; dc_boxed = 0; dc_plain = 0; dc_app = 0; dc_sys = 0; dc_req = 0; dc_most_new = 0; dc_runs++;
+             busy_until = now() + wave_gate(WAVE_GC16); last_sent = t; clean_sent_at = t; vfy_sent = 0; vfy_attempt = 0; vfy_cut = 0;
+-            if (whole) {
++            if (whole && !part) {
+                 switch_hold_until = 0; want_clean = 0; switch_full_next = 0; light_sys_at = t; if (want_full == 1) want_full = 0;
+                 if (!dirty && regions) { int fs = force_sc; force_sc = 0; (void)detect_region(); force_sc = fs; pending = 0; }   /* as dc_rebase above; a waiting frame stays owed */
+             }
+             ls_l = dc_x; ls_t = dc_y; ls_w = dc_w; ls_h = dc_h; ls_at = t;
+-            fprintf(stderr, "epdbridge: dark clean %u,%u %ux%u: one GC16 full\n", dc_x, dc_y, dc_w, dc_h);
++            fprintf(stderr, "epdbridge: dark clean %u,%u %ux%u: %s\n", dc_x, dc_y, dc_w, dc_h, part ? "greys, no flash" : "one GC16 full");
+             return;
+         }
+@@ -10948,6 +10991,6 @@
+ static int palma_dark_due(int wave) {
+     double n = now();
+-    return IS_PALMA && cfg_switch_one && !clean_manual && sys_dark_on() && !in_keyguard && !own_ui && !pen_down && send_src != SRC_LIVE && send_src != SRC_SLEEP && !sleeping && !screen_off
+-        && !wave_two_tone(wave) && n - light_fg_at < 2.5 && palma_dark_sw < light_fg_at;
++    return IS_PALMA && !stock_active() && !auto_app() && cfg_switch_one && !clean_manual && sys_dark_on() && !in_keyguard && !own_ui && !pen_down && send_src != SRC_LIVE && send_src != SRC_SLEEP && !sleeping && !screen_off
++        && !wave_two_tone(wave) && n - palma_app_at < 2.5 && palma_dark_sw < palma_app_at;
+ }
+ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigned width, unsigned height) {
+@@ -12384,5 +12427,5 @@
+                        and that goes out once, cleaned, when it settles. A finger in the middle (a list scroll) stays live. */
+                     int gesture_hold = t_edge && (t_edge != 3 || (t_moved && !t_vert)) && (t_down || finger_motion(t)) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
+-                    int light_hold = (launcher_fg || gesture_hold) && !small && regions && cfg_light_sys && !night_theme_now() && light_big(rw, rh, SCREEN_W, SCREEN_H);
++                    int light_hold = (launcher_fg || gesture_hold) && !small && regions && cfg_light_sys && (!night_theme_now() || auto_quick()) && light_big(rw, rh, SCREEN_W, SCREEN_H);
+                     if (booted && !pen_down && !web_mode && !live_mode && !launcher_drag && (light_hold || (!wave_two_tone(wave) && ((launcher_fg && !small) || (wide && !t_down && t - burst_t0 < 1.0))))) { last_live = t; anim_settle_skips++;
+                         if (lt) { live_trace_at = t; fprintf(stderr, "epdbridge: live: frame %d at +%.0f ms of the burst, held for the settle:%s%s%s (wave %d, rect %u,%u %ux%u)\n", burst, (t - burst_t0) * 1000, light_hold ? " light theme" : "", launcher_fg && !small ? " launcher" : "", wide && !t_down && t - burst_t0 < 1.0 ? " wide, finger off" : "", wave, rx, ry, rw, rh); } }
+@@ -12872,5 +12915,5 @@
+         /* early_cap: the cross-check's capture started while the settle pause runs (see the key) */
+         int early_want = (!pending && (!plane_trusted() || t - sc_check_last > cfg_sc_trust_s)) || (!plane_trusted() && sys_dark_on() && !own_ui && plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 60))
+-            || (cfg_light_sys && !night_theme_now() && !own_ui && light_scope_now(t) && light_big(rw, rh, SCREEN_W, SCREEN_H));   /* the settle will need a picture: the cross-check, the dark paint-in, the light clean's */
++            || (light_sys_now() && !night_theme_now() && !own_ui && light_scope_now(t) && light_big(rw, rh, SCREEN_W, SCREEN_H));   /* the settle will need a picture: the cross-check, the dark paint-in, the light clean's */
+         if (cfg_early_cap && !(a2_dirty && auto_scope()) && !(live_mode && live_box_ok) && dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && !in_keyguard && !t_down && !pen_down && early_want && qreq_l < 0
+             && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !screen_off && !sleeping && t - last_frame >= 0.05 && t - last_frame <= settle_ms / 1000.0
+@@ -12899,5 +12942,5 @@
+         /* stock's long-delay clamp (R3.5): content that never goes quiet for 20 ms becomes eligible 400 ms after its first change, and
+            goes at the first moment the gate below allows; not in Speed, which paints as it goes */
+-        int stock_clamp = dirty && stock_active() && stock_cur != STOCK_SPEED && burst_t0 > 0 && !stock_in_drag   /* switch off: HD paints a drag every 400 ms, as 4.3.1 */
++        int stock_clamp = dirty && ((stock_active() && stock_cur != STOCK_SPEED) || (auto_quick() && !a2_dirty && !stock_scroll && !keys_now)) && burst_t0 > 0 && !stock_in_drag   /* switch off: HD paints a drag every 400 ms, as 4.3.1 */
+             && stock_settle_due((long)(t * 1000), (long)(burst_t0 * 1000), (long)(last_frame * 1000));   /* quiet 20 ms, or 400 ms since the first change */
+         int sg_quiet = t - last_frame > (in_keyguard ? 100 : dark_settle_ms()) / 1000.0 || never_settles || typing_due || pattern_due || stock_clamp;
+@@ -13012,5 +13055,5 @@
+                 if (refresh_rect(auto_settling ? WAVE_GC16 : wave_small, 0, l, t, w, h) == 0) { a2_dirty = 0; a2_first_at = 0; ux0 = -1; busy_until = (IS_PALMA ? now() : t0) + (!auto_settling && (long)w * h < (long)SCREEN_W * SCREEN_H / 4 ? 0.3 : 0.48);
+                     if (auto_settling) { pending = 0; scrolled_since_clean = 0; if (cfg_sc_recheck) { sc_check_last = 0; sc_recheck_at = t0; }   /* the screenshot check, after the greys instead of before them */
+-                         auto_settles++; if (auto_scrolls < 3) { a2_ghost = 0; gx0 = -1; } } }   /* a scroll or two leave nothing a new screen would need a flash for */
++                         auto_settles++; if (auto_scrolls < (auto_quick() ? cfg_auto_every : 3)) { a2_ghost = 0; gx0 = -1; } } }   /* a scroll or two leave nothing a new screen would need a flash for */
+                 else if (auto_settling) { finish_retry = 1; if (busy_until < t0 + 0.05) busy_until = t0 + 0.05; }   /* refused: tried again, the page never stays black and white */
+                 auto_settling = 0;
+@@ -13146,4 +13189,5 @@
+                         }
+                         else rr = sc_found ? refresh(wave_small, 0) : refresh_rect(wave_small, 0, rx, ry, rw, rh);
++                        if (rr == 0 && auto_quick()) switch_full_next = 0;   /* the new screen is on the glass: no flash later for it */
+                         if (rr == 0) { pending = 0; if (sc_narrow) page_ref_from_sc(rx, ry, rw, rh); } else if (rr == -2) settle_retry = 1;
+                     }
+@@ -13294,4 +13338,5 @@
+             int idle_clean_due = !clean_manual && idle_clean_s > 0 && !ink_recent && !live_mode && scrolled_since_clean
+                                  && (a2_ghost || ux0 >= 0) && t - last_frame > idle_clean_s;
++            if (IS_PALMA && cfg_app_quiet && selfclean_pkg(fg_pkg)) idle_clean_due = 0;   /* the reader counts its own cleans: a drag over a list of it that did not move flashed the moment it ended (2026-12-31) */
+             int auto_overdue = 0;   /* a page that never stops drawing (a ticker, an advert) still gets its clean, later */
+             if (auto_scope() && !(stock_cur == STOCK_FAST && idle_clean_due)) {   /* the page left alone: no finger and nothing scrolled; the app may well keep drawing (Chrome: a frame a second) */

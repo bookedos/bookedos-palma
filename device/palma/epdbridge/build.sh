@@ -14,6 +14,9 @@
 #   08 Dark theme: the clean is one GC16 full, and a new app's first big paint is that clean (no dark-mode table here)
 #   09 an opening wakes after any sleep (on by default), not a hand passing over the sensor
 #   10 no suspend while an opening may wake it: a suspend starts the sensor anew, and under a closed cover it then reads open
+#   11 Boox's modes and Auto in the Dark theme too; Auto paints a new screen as HD does; the reader's page pictures turned for
+#      this panel, and its cleans of a bar, a sheet or a list in greys (every full pass here flashes the whole glass)
+#   12 no deep sleep and no turning off while an update is downloaded or installed
 #   test/run.sh checks the plain rules of the source this leaves in downloads/epdbridge-palma
 #   device/palma/epdbridge/build.sh            -> downloads/epdbridge-palma/epdbridge.<sha12>
 set -euo pipefail

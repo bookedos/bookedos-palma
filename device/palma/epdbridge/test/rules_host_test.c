@@ -398,6 +398,17 @@ int main(void) {
         CHECK("auto: a lift never seen is not a scroll that never ends", !auto_scrolling(1, 0, 9000, 0) && !auto_scrolling(0, 1, 9000, 0));
         CHECK("auto: the full clean waits for its count and for quiet", !auto_clean_due(9, 10, 5000, 3000) && !auto_clean_due(10, 10, 2999, 3000) && auto_clean_due(10, 10, 3000, 3000) && !auto_clean_due(99, 0, 9000, 3000)); }
     }
+    { /* 2026-12-31: an app's upright picture turned onto the panel, which lies on its side (panel x = the user's y, panel y = the width - 1 - the user's x) */
+      enum { UW = 6, UH = 40, BW = UH, BH = UW }; uint32_t pic[UW * UH], out[BW * BH]; int bad = 0, bad2 = 0;
+      for (unsigned uy = 0; uy < UH; uy++) for (unsigned ux = 0; ux < UW; ux++) pic[uy * UW + ux] = uy << 8 | ux;
+      pic_turn(pic, UW, BW, BH, 0, BH, out);
+      for (unsigned y = 0; y < BH; y++) for (unsigned x = 0; x < BW; x++) bad += out[y * BW + x] != (x << 8 | (UW - 1 - y));
+      CHECK("palma: the app's picture is turned as the panel lies", bad == 0);
+      for (unsigned y = 0; y < BH; y += 4) { unsigned n = BH - y < 4 ? BH - y : 4; pic_turn(pic, UW, BW, BH, y, n, out + y * BW); }
+      for (unsigned y = 0; y < BH; y++) for (unsigned x = 0; x < BW; x++) bad2 += out[y * BW + x] != (x << 8 | (UW - 1 - y));
+      CHECK("palma: turned in strips it is the same picture", bad2 == 0);
+      CHECK("palma: a clean of a sheet, a row of covers or half the screen goes quiet", part_clean_quiet(1648, 300, 1648, 824) && part_clean_quiet(824, 824, 1648, 824));
+      CHECK("palma: a clean of most of the screen stays a clean", !part_clean_quiet(1648, 824, 1648, 824) && !part_clean_quiet(1648, 500, 1648, 824)); }
     CHECK("cover: after a sleep the cover caused, any opening counts", cover_opening(0, 0.1) && cover_opening(0, 5) && cover_opening(0, -1));
     CHECK("cover: after any other sleep, near for a second is a closed cover", cover_opening(1, 1.0) && cover_opening(1, 600));
     CHECK("cover: a hand passing over the sensor wakes nothing", !cover_opening(1, 0.99) && !cover_opening(1, 0));
